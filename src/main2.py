@@ -1,0 +1,145 @@
+# main2.py - Human (white) vs AI (black) using Board2 for everything
+import pygame
+import sys
+
+from constants import *
+from board2 import Board as Board2  # fast board with move logic added
+from square import Square
+from move import Move
+from ai import find_best_move
+from game import Game  # only for GUI
+
+class MainPvAI:
+    def __init__(self):
+        pygame.init()
+        self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        pygame.display.set_caption("Chess: Human vs AI")
+
+        # fast board (Board2) handles moves, valid_move, en passant, game over
+        self.board = Board2()
+        self.next_player = 'white'
+        self.game_over = None
+
+        # GUI helper for drawing board, pieces, hover, last move, etc.
+        self.gui = Game()   # only use for draw functions
+        self.gui.board = self.board
+        self.dragger = self.gui.dragger
+
+    def run(self):
+        clock = pygame.time.Clock()
+        while True:
+            # Draw GUI exactly like main.py
+            self.gui.show_background(self.screen)
+            self.gui.show_last_move(self.screen)
+            self.gui.show_moves(self.screen)
+            self.gui.show_pieces(self.screen)
+            self.gui.show_hover(self.screen)
+
+            if self.dragger.dragging:
+                self.dragger.update_blit(self.screen)
+
+            pygame.display.update()
+            clock.tick(60)
+
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+
+                # -------------------
+                # HUMAN MOVE (white)
+                # -------------------
+                if event.type == pygame.MOUSEBUTTONDOWN and self.next_player == 'white':
+                    self.dragger.update_mouse(event.pos)
+                    r, c = self.dragger.mouseY // square_size, self.dragger.mouseX // square_size
+                    square = self.board.squares[r][c]
+                    if square.has_piece() and square.piece.color == 'white':
+                        # calculate legal moves using fast AI method
+                        square.piece.moves = self.board.ai_calc_moves(r, c, legal_only=True)
+                        self.dragger.save_initial(event.pos)
+                        self.dragger.drag_piece(square.piece)
+
+                elif event.type == pygame.MOUSEMOTION:
+                    r, c = event.pos[1] // square_size, event.pos[0] // square_size
+                    self.gui.set_hover(r, c)
+                    if self.dragger.dragging:
+                        self.dragger.update_mouse(event.pos)
+                        self.gui.show_background(self.screen)
+                        self.gui.show_last_move(self.screen)
+                        self.gui.show_moves(self.screen)
+                        self.gui.show_pieces(self.screen)
+                        self.gui.show_hover(self.screen)
+                        self.dragger.update_blit(self.screen)
+
+                elif event.type == pygame.MOUSEBUTTONUP and self.dragger.dragging:
+                    self.dragger.update_mouse(event.pos)
+                    r, c = self.dragger.mouseY // square_size, self.dragger.mouseX // square_size
+                    move = Move(Square(self.dragger.initial_row, self.dragger.initial_col), Square(r, c))
+                    if self.board.valid_move(self.dragger.piece, move):
+                        captured = self.board.squares[r][c].has_piece()
+                        self.board.move(self.dragger.piece, move)
+                        self.board.set_en_passant_true(self.dragger.piece)
+                        self.dragger.undrag_piece()
+                        self.gui.play_sound(captured)
+
+                        if self.board.is_game_over():
+                            self.game_over = self.board.is_game_over()
+                            print(f"Game Over: {self.game_over}")
+                        else:
+                            self.next_player = 'black'
+                            pygame.event.post(pygame.event.Event(pygame.USEREVENT))
+                    self.dragger.undrag_piece()
+
+                # -------------------
+                # AI MOVE (black)
+                # -------------------
+                elif event.type == pygame.USEREVENT and self.next_player == 'black' and not self.game_over:
+                    print("AI is thinking...")
+                    ai_move = find_best_move(self.board, 'black', depth=2)
+
+                    if ai_move:
+                        init_r, init_c, fin_r, fin_c = ai_move
+
+                        # Reconstruct GUI squares & piece using coordinates only
+                        gui_initial_sq = self.board.squares[init_r][init_c]
+                        gui_final_sq   = self.board.squares[fin_r][fin_c]
+                        gui_piece = gui_initial_sq.piece
+
+                        # Safety: skip if piece missing (could happen if GUI board out of sync)
+                        if gui_piece is None:
+                            print("Warning: GUI piece at expected source square missing — skipping AI move.")
+                        else:
+                            # Apply move using GUI board objects, keeping GUI state consistent
+                            move_obj = Move(gui_initial_sq, gui_final_sq)
+                            captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
+
+                            # Update en-passant (if needed)
+                            self.board.set_en_passant_true(gui_piece)
+
+                            # Optional GUI cleanup
+                            try:
+                                gui_piece.clear_moves()
+                            except Exception:
+                                pass
+
+                            # Switch turn
+                            self.next_player = 'white'
+
+                            # Check for game over on GUI board
+                            if self.board.is_game_over():
+                                self.game_over = True
+                                print("Game Over!")
+
+                    else:
+                        print("Black has no moves. Game over.")
+                        self.game_over = True
+
+
+
+if __name__ == "__main__":
+    main = MainPvAI()
+    main.run()
+
+
+
+
