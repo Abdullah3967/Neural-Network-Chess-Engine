@@ -1,0 +1,321 @@
+#include "engine.h"
+#include <array>
+#include <vector>
+#include <cstdint>
+#include <cmath>
+#include <algorithm>
+#include <iostream>
+#ifdef _MSC_VER
+#include <intrin.h>  // for __popcnt64
+#endif
+
+// -----------------------------
+// Helpers
+// -----------------------------
+
+inline int bit_to_row(int sq) { return sq / 8; }
+inline int bit_to_col(int sq) { return sq % 8; }
+
+// pop least significant bit
+inline int pop_lsb(uint64_t &bb) {
+    uint64_t lsb = bb & -bb;
+#ifdef _MSC_VER
+    unsigned long idx;
+    _BitScanForward64(&idx, bb);
+    bb &= bb - 1;
+    return static_cast<int>(idx);
+#else
+    int idx = __builtin_ctzll(bb);
+    bb &= bb - 1;
+    return idx;
+#endif
+}
+
+// -----------------------------
+// Board interface
+// -----------------------------
+void Board::from_python(const std::array<uint64_t,12>& bb, int s, int cast, int ep) {
+    bitboards = bb;
+    side = s;
+    castling = cast;
+    ep_file = ep;
+}
+
+// -----------------------------
+// Apply / undo move
+// -----------------------------
+Board::MoveInfo Board::apply_move(const Move& m) {
+    Board::MoveInfo info;
+    info.from_sq = m.from_sq;
+    info.to_sq   = m.to_sq;
+    info.prev_ep = ep_file;
+    info.prev_castling = castling;
+
+    // Determine moving piece
+    int moving_piece_type = -1;
+    for (int i = 0; i < 12; ++i) {
+        if (bitboards[i] & (1ULL << m.from_sq)) {
+            moving_piece_type = i;
+            break;
+        }
+    }
+
+    // Remove from origin
+    bitboards[moving_piece_type] &= ~(1ULL << m.from_sq);
+
+    // Handle capture
+    for (int i = 0; i < 12; ++i) {
+        if (bitboards[i] & (1ULL << m.to_sq)) {
+            info.captured_piece_bb = 1ULL << m.to_sq;
+            info.captured_piece_type = i;
+            bitboards[i] &= ~(1ULL << m.to_sq);
+            break;
+        }
+    }
+
+    // Promotion (pawn to queen)
+    if (moving_piece_type % 6 == 0) { // pawn
+        int rank = m.to_sq / 8;
+        if ((side == 0 && rank == 7) || (side == 1 && rank == 0)) {
+            moving_piece_type = (side == 0 ? 4 : 10); // queen
+            info.promotion = moving_piece_type;
+        }
+    }
+
+    // Castling
+    if (moving_piece_type % 6 == 5 && abs((m.to_sq % 8) - (m.from_sq % 8)) == 2) {
+        info.castling = true;
+        if (m.to_sq % 8 == 6) { // kingside
+            info.rook_from = m.from_sq + 3;
+            info.rook_to   = m.from_sq + 1;
+        } else { // queenside
+            info.rook_from = m.from_sq - 4;
+            info.rook_to   = m.from_sq - 1;
+        }
+        bitboards[(moving_piece_type / 6) * 6 + 3] &= ~(1ULL << info.rook_from);
+        bitboards[(moving_piece_type / 6) * 6 + 3] |= 1ULL << info.rook_to;
+    }
+
+    // Move piece to destination
+    bitboards[moving_piece_type] |= 1ULL << m.to_sq;
+
+    // En-passant for double pawn push
+    ep_file = -1;
+    if (moving_piece_type % 6 == 0 && abs((m.to_sq / 8) - (m.from_sq / 8)) == 2) {
+        ep_file = m.from_sq % 8;
+    }
+
+    // Update castling rights
+    if (moving_piece_type % 6 == 5) { // king
+        if (side == 0) castling &= 0b0011;
+        else castling &= 0b1100;
+    }
+    if (moving_piece_type % 6 == 3) { // rook
+        if (m.from_sq == 0) castling &= 0b1110;
+        if (m.from_sq == 7) castling &= 0b1101;
+        if (m.from_sq == 56) castling &= 0b1011;
+        if (m.from_sq == 63) castling &= 0b0111;
+    }
+
+    // Flip side
+    side ^= 1;
+    return info;
+}
+
+void Board::undo_move(const Move& m, const Board::MoveInfo& info) {
+    // Flip side back
+    side ^= 1;
+
+    // Restore castling and ep
+    castling = info.prev_castling;
+    ep_file = info.prev_ep;
+
+    // Determine moved piece
+    int moving_piece_type = -1;
+    for (int i = 0; i < 12; ++i) {
+        if (bitboards[i] & (1ULL << m.to_sq)) {
+            moving_piece_type = i;
+            break;
+        }
+    }
+
+    // Remove from destination
+    bitboards[moving_piece_type] &= ~(1ULL << m.to_sq);
+
+    // Undo promotion
+    if (info.promotion != -1) moving_piece_type = side == 0 ? 0 : 6;
+
+    // Restore piece to origin
+    bitboards[moving_piece_type] |= 1ULL << m.from_sq;
+
+    // Restore captured
+    if (info.captured_piece_type != -1) {
+        bitboards[info.captured_piece_type] |= info.captured_piece_bb;
+    }
+
+    // Undo castling rook
+    if (info.castling) {
+        bitboards[(moving_piece_type / 6) * 6 + 3] &= ~(1ULL << info.rook_to);
+        bitboards[(moving_piece_type / 6) * 6 + 3] |= 1ULL << info.rook_from;
+    }
+}
+
+// -----------------------------
+// Generate moves
+// -----------------------------
+std::vector<Move> Board::generate_moves() {
+    std::vector<Move> moves;
+
+    int base = side == 0 ? 0 : 6;
+    uint64_t pawns   = bitboards[0 + base];
+    uint64_t knights = bitboards[1 + base];
+    uint64_t bishops = bitboards[2 + base];
+    uint64_t rooks   = bitboards[3 + base];
+    uint64_t queens  = bitboards[4 + base];
+    uint64_t king    = bitboards[5 + base];
+
+    uint64_t all_pieces = 0;
+    for (int i = 0; i < 12; ++i) all_pieces |= bitboards[i];
+    uint64_t own_pieces = 0;
+    for (int i = base; i < base + 6; ++i) own_pieces |= bitboards[i];
+    uint64_t opp_pieces = all_pieces & ~own_pieces;
+
+    // Pawn moves
+    uint64_t temp = pawns;
+    int push_dir = side == 0 ? 8 : -8;
+    int start_rank = side == 0 ? 1 : 6;
+    int promote_rank = side == 0 ? 6 : 1;
+
+    while (temp) {
+        int sq = pop_lsb(temp);
+        int r = bit_to_row(sq);
+
+        int target_sq = sq + push_dir;
+        if (target_sq >= 0 && target_sq < 64 && !(all_pieces & (1ULL << target_sq))) {
+            moves.push_back(Move{sq, target_sq});
+            int double_sq = sq + 2*push_dir;
+            if (r == start_rank && !(all_pieces & (1ULL << double_sq))) {
+                moves.push_back(Move{sq, double_sq});
+            }
+        }
+
+        int left = sq + push_dir - 1;
+        int right = sq + push_dir + 1;
+        if (left >= 0 && left < 64 && (opp_pieces & (1ULL << left))) moves.push_back(Move{sq, left});
+        if (right >= 0 && right < 64 && (opp_pieces & (1ULL << right))) moves.push_back(Move{sq, right});
+    }
+
+    // Knight moves
+    const int KNIGHT_OFFSETS[8] = { 17, 15, 10, 6, -17, -15, -10, -6 };
+    temp = knights;
+    while (temp) {
+        int sq = pop_lsb(temp);
+        for (int shift : KNIGHT_OFFSETS) {
+            int target = sq + shift;
+            if (target >= 0 && target < 64 && !(own_pieces & (1ULL << target)))
+                moves.push_back(Move{sq, target});
+        }
+    }
+
+    // King moves
+    const int KING_OFFSETS[8] = { 1, -1, 8, -8, 9, 7, -9, -7 };
+    temp = king;
+    while (temp) {
+        int sq = pop_lsb(temp);
+        for (int shift : KING_OFFSETS) {
+            int target = sq + shift;
+            if (target >= 0 && target < 64 && !(own_pieces & (1ULL << target)))
+                moves.push_back(Move{sq, target});
+        }
+    }
+
+    // Sliding pieces
+    auto generate_slides = [&](uint64_t bb, const int* directions, int num_dirs) {
+        uint64_t t = bb;
+        while (t) {
+            int sq = pop_lsb(t);
+            int r = bit_to_row(sq), c = bit_to_col(sq);
+            for (int i = 0; i < num_dirs; ++i) {
+                int dr = directions[i*2];
+                int dc = directions[i*2+1];
+                int rr = r + dr, cc = c + dc;
+                while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
+                    int target_sq = rr*8 + cc;
+                    if (own_pieces & (1ULL << target_sq)) break;
+                    moves.push_back(Move{sq, target_sq});
+                    if (opp_pieces & (1ULL << target_sq)) break;
+                    rr += dr; cc += dc;
+                }
+            }
+        }
+    };
+
+    const int ORTH_DIRS[8] = { -1,0, 1,0, 0,-1, 0,1 };
+    const int DIAG_DIRS[8] = { -1,-1, -1,1, 1,-1, 1,1 };
+    generate_slides(bishops, DIAG_DIRS, 4);
+    generate_slides(rooks, ORTH_DIRS, 4);
+    generate_slides(queens, ORTH_DIRS, 4);
+    generate_slides(queens, DIAG_DIRS, 4);
+
+    return moves;
+}
+
+// -----------------------------
+// Evaluate board
+// -----------------------------
+int Board::evaluate() {
+    const int piece_values[12] = {100, 320, 330, 500, 900, 10000,
+                                  100, 320, 330, 500, 900, 10000};
+    int score = 0;
+
+    for (int i = 0; i < 12; ++i) {
+        int bb_count = 0;
+#ifdef _MSC_VER
+        bb_count = static_cast<int>(__popcnt64(bitboards[i]));
+#else
+        bb_count = __builtin_popcountll(bitboards[i]);
+#endif
+        score += bb_count * piece_values[i] * ((i < 6) ? 1 : -1);
+    }
+
+    return side == 0 ? score : -score;
+}
+
+// -----------------------------
+// Simple Negamax with Alpha-Beta
+// -----------------------------
+int negamax(Board &board, int depth, int alpha, int beta) {
+    if (depth == 0) return board.evaluate();
+
+    int maxEval = -1000000;
+    auto moves = board.generate_moves();
+    for (auto &m : moves) {
+        Board::MoveInfo info = board.apply_move(m);
+        int eval = -negamax(board, depth - 1, -beta, -alpha);
+        board.undo_move(m, info);
+
+        if (eval > maxEval) maxEval = eval;
+        if (eval > alpha) alpha = eval;
+        if (alpha >= beta) break; // beta cutoff
+    }
+    return maxEval;
+}
+
+Move Board::search(int depth) {
+    auto moves = generate_moves();
+    if (moves.empty()) return Move{0,0}; // no moves
+
+    Move bestMove = moves[0];
+    int bestScore = -1000000;
+
+    for (auto &m : moves) {
+        Board::MoveInfo info = apply_move(m);
+        int score = -negamax(*this, depth - 1, -1000000, 1000000);
+        undo_move(m, info);
+        if (score > bestScore) {
+            bestScore = score;
+            bestMove = m;
+        }
+    }
+    return bestMove;
+}

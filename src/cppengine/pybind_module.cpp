@@ -1,0 +1,39 @@
+// pybind_module.cpp
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+#include "engine.h"
+
+namespace py = pybind11;
+
+// Helper: convert 0-63 square index to (row, col)
+inline std::pair<int,int> sq_to_rowcol(int sq) {
+    return { sq / 8, sq % 8 };
+}
+
+PYBIND11_MODULE(cpp_engine, m) {
+    m.doc() = "C++ chess engine module using pybind11";
+
+    // Expose Move struct with only from_sq and to_sq
+    py::class_<Move>(m, "Move")
+        .def_readwrite("from_sq", &Move::from_sq)
+        .def_readwrite("to_sq", &Move::to_sq);
+
+    // Expose Board class
+    py::class_<Board>(m, "Board")
+        .def(py::init<>())
+        .def("from_python", &Board::from_python, 
+             py::arg("bitboards"), py::arg("side"), py::arg("castling"), py::arg("ep_file"))
+        .def("generate_moves", &Board::generate_moves)
+        .def("apply_move", &Board::apply_move)
+        .def("undo_move", &Board::undo_move)
+        .def("evaluate", &Board::evaluate)
+        // Wrap search to return a Python tuple (from_row, from_col, to_row, to_col)
+        .def("search", [](Board &b, int depth) {
+            Move m = b.search(depth);
+            auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
+            auto [to_row, to_col] = sq_to_rowcol(m.to_sq);
+            return py::make_tuple(from_row, from_col, to_row, to_col);
+        }, py::arg("depth"));
+}
+
+

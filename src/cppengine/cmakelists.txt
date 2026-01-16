@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.14)
+project(chess_engine)
+
+set(CMAKE_CXX_STANDARD 17)
+
+# Find pybind11
+find_package(pybind11 REQUIRED)
+
+# Build the Python module
+pybind11_add_module(cpp_engine
+    pybind_module.cpp
+    engine.cpp
+)
