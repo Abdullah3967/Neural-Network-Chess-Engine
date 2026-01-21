@@ -13,7 +13,7 @@ inline std::pair<int,int> sq_to_rowcol(int sq) {
 PYBIND11_MODULE(cpp_engine, m) {
     m.doc() = "C++ chess engine module using pybind11";
 
-    // Expose Move struct with only from_sq and to_sq
+    // Expose Move struct
     py::class_<Move>(m, "Move")
         .def_readwrite("from_sq", &Move::from_sq)
         .def_readwrite("to_sq", &Move::to_sq);
@@ -27,13 +27,21 @@ PYBIND11_MODULE(cpp_engine, m) {
         .def("apply_move", &Board::apply_move)
         .def("undo_move", &Board::undo_move)
         .def("evaluate", &Board::evaluate)
-        // Wrap search to return a Python tuple (from_row, from_col, to_row, to_col)
+        // Wrap search to return GUI-ready coordinates
         .def("search", [](Board &b, int depth) {
             Move m = b.search(depth);
+
+            // Engine: 0 = a1 (bottom-left)
+            // GUI: row 0 = top
             auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
-            auto [to_row, to_col] = sq_to_rowcol(m.to_sq);
+            auto [to_row, to_col]     = sq_to_rowcol(m.to_sq);
+
+            from_row = 7 - from_row; // flip vertically
+            to_row   = 7 - to_row;   // flip vertically
+
             return py::make_tuple(from_row, from_col, to_row, to_col);
         }, py::arg("depth"));
 }
+
 
 

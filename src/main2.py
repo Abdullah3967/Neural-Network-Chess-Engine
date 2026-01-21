@@ -8,6 +8,7 @@ from square import Square
 from move import Move
 from ai import find_best_move
 from game import Game  # only for GUI
+from ai import find_best_move_cpp
 
 class MainPvAI:
     def __init__(self):
@@ -95,7 +96,12 @@ class MainPvAI:
                 # -------------------
                 elif event.type == pygame.USEREVENT and self.next_player == 'black' and not self.game_over:
                     print("AI is thinking...")
-                    ai_move = find_best_move(self.board, 'black', depth=2)
+
+                    # 🔹 Ensure board side matches AI turn
+                    self.board.side_to_move = 'black'
+
+                    # Get AI move
+                    ai_move = find_best_move_cpp(self.board, depth=3)
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move
@@ -105,27 +111,28 @@ class MainPvAI:
                         gui_final_sq   = self.board.squares[fin_r][fin_c]
                         gui_piece = gui_initial_sq.piece
 
-                        # Safety: skip if piece missing (could happen if GUI board out of sync)
+                        # Safety check
                         if gui_piece is None:
                             print("Warning: GUI piece at expected source square missing — skipping AI move.")
                         else:
-                            # Apply move using GUI board objects, keeping GUI state consistent
+                            # Apply move using GUI board objects
                             move_obj = Move(gui_initial_sq, gui_final_sq)
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
 
                             # Update en-passant (if needed)
                             self.board.set_en_passant_true(gui_piece)
 
-                            # Optional GUI cleanup
+                            # Optional cleanup
                             try:
                                 gui_piece.clear_moves()
                             except Exception:
                                 pass
 
-                            # Switch turn
+                            # 🔹 Switch turn
                             self.next_player = 'white'
+                            self.board.side_to_move = 'white'  # Keep Python board in sync
 
-                            # Check for game over on GUI board
+                            # Check for game over
                             if self.board.is_game_over():
                                 self.game_over = True
                                 print("Game Over!")
@@ -133,6 +140,7 @@ class MainPvAI:
                     else:
                         print("Black has no moves. Game over.")
                         self.game_over = True
+
 
 
 

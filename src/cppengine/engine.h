@@ -14,6 +14,9 @@ public:
     int side;       // 0=white,1=black
     int castling;   // 4 bits: WK,WQ,BK,BQ
     int ep_file;    // -1 if none
+    bool is_square_attacked(int sq, int by_side) const;
+    bool in_check(int side) const;
+
 
     void from_python(const std::array<uint64_t,12>& bb, int s, int cast, int ep);
 

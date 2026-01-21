@@ -987,7 +987,8 @@ class Board:
                 if p is None:
                     continue
                 idx = piece_map[(p.name, p.color)]
-                bit = 1 << (r * 8 + c)  # bit 0 = a1, bit 63 = h8
+                # 🔹 Flip row: engine row 0 = bottom (a1), GUI row 0 = top (a8)
+                bit = 1 << ((7 - r) * 8 + c)
                 bitboards[idx] |= bit
 
         # Side to move: 0 = white, 1 = black

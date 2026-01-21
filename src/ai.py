@@ -1,5 +1,6 @@
 from board2 import Board
 from cpp_helper import get_best_move
+import cpp_engine
 
 MATE_SCORE = 99999
 DRAW_SCORE = 0
@@ -234,18 +235,31 @@ def find_best_move(gui_board, color, depth=2):
         )
 
     return None
+
+
 def find_best_move_cpp(gui_board, depth=2):
     """
-    Finds the best move using the fast C++ engine.
-    gui_board: Your current Python board object (must have to_bitboards method)
-    depth: search depth
-    Returns coordinates only: (init_row, init_col, final_row, final_col)
+    Finds the best move using the C++ engine and returns GUI-friendly coordinates:
+    (init_row, init_col, final_row, final_col)
     """
-    # 1️⃣ Convert GUI board to bitboards & call C++ engine
-    move = get_best_move(gui_board, depth)
+    # Convert GUI board to engine bitboards
+    bitboards, side, castling, ep_file = gui_board.to_bitboards()
 
-    # 2️⃣ Return move tuple directly (already in Python-friendly format)
-    return move
+    board = cpp_engine.Board()
+    board.from_python(bitboards, side, castling, ep_file)
+
+    # Run engine search
+    ai_move = board.search(depth)
+    if ai_move is None:
+        return None
+
+    # Already in GUI coordinates; return directly
+    return ai_move
+
+
+
+
+
 
 
 
