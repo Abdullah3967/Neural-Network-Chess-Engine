@@ -15,6 +15,13 @@
 
 inline int bit_to_row(int sq) { return sq / 8; }
 inline int bit_to_col(int sq) { return sq % 8; }
+constexpr int piece_values[12] = {100, 320, 330, 500, 900, 10000,
+                                  100, 320, 330, 500, 900, 10000};
+
+inline int mvv_lva_score(int attacker, int victim) {
+    return piece_values[victim] * 10 - piece_values[attacker];
+}
+
 
 // pop least significant bit
 inline int pop_lsb(uint64_t &bb) {
@@ -254,11 +261,12 @@ bool Board::in_check(int side_to_check) const {
 }
 
 
+
 // -----------------------------
-// Generate moves (fully safe)
+// Generate moves (fully safe) with MVV-LVA scores
 // -----------------------------
-std::vector<Move> Board::generate_moves() {
-    std::vector<Move> moves;
+std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
+    std::vector<std::pair<Move,int>> legal;
 
     int base = side == 0 ? 0 : 6;
     uint64_t pawns   = bitboards[0 + base];
@@ -274,41 +282,88 @@ std::vector<Move> Board::generate_moves() {
     for (int i = base; i < base + 6; ++i) own_pieces |= bitboards[i];
     uint64_t opp_pieces = all_pieces & ~own_pieces;
 
+    auto score_move = [&](int from_sq, int to_sq) -> int {
+        int captured_type = -1, attacker_type = -1;
+        for (int i = 0; i < 12; ++i){
+            if (bitboards[i] & (1ULL<<to_sq)) captured_type = i;
+            if (bitboards[i] & (1ULL<<from_sq)) attacker_type = i;
+        }
+        return (captured_type != -1 && attacker_type != -1) ? mvv_lva_score(attacker_type, captured_type) : 0;
+    };
+
+    // -----------------------------
+    // Sensitive squares (could uncover check)
+    // -----------------------------
+    int king_sq = -1;
+    uint64_t king_bb = king;
+#ifdef _MSC_VER
+    king_sq = _tzcnt_u64(king_bb);
+#else
+    king_sq = __builtin_ctzll(king_bb);
+#endif
+
+    uint64_t sensitive = 0ULL;
+    const int ORTH_DIRS[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    const int DIAG_DIRS[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+    auto add_ray_to_sensitive = [&](int dr,int dc){
+        int r = bit_to_row(king_sq), c = bit_to_col(king_sq);
+        r+=dr;c+=dc;
+        while(r>=0 && r<8 && c>=0 && c<8){
+            int sq = r*8 + c;
+            if(all_pieces & (1ULL<<sq)){
+                sensitive |= (1ULL<<sq);
+                break;
+            }
+            r+=dr;c+=dc;
+        }
+    };
+    for(auto &d: ORTH_DIRS) add_ray_to_sensitive(d[0],d[1]);
+    for(auto &d: DIAG_DIRS) add_ray_to_sensitive(d[0],d[1]);
+
     // -----------------------------
     // Pawn moves
     // -----------------------------
+    int push_dir = side==0?8:-8;
+    int start_rank = side==0?1:6;
     uint64_t temp = pawns;
-    int push_dir = side == 0 ? 8 : -8;
-    int start_rank = side == 0 ? 1 : 6;
+    while(temp){
+        int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
 
-    while (temp) {
-        int sq = pop_lsb(temp);
-        int r = bit_to_row(sq);
-        int c = bit_to_col(sq);
+        // Single push
+        int target_sq = sq+push_dir;
+        if(!(all_pieces & (1ULL<<target_sq))){
+            bool needs_check = sensitive & (1ULL<<sq) || ((side==0 && r==6)||(side==1 && r==1));
+            if(!needs_check) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+            else {
+                MoveInfo info = apply_move(Move{sq,target_sq});
+                if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                undo_move(Move{sq,target_sq}, info);
+            }
 
-        // Forward move
-        int target_sq = sq + push_dir;
-        int target_r = r + (side == 0 ? 1 : -1);
-        if (target_r >= 0 && target_r < 8 && !(all_pieces & (1ULL << target_sq))) {
-            moves.push_back(Move{sq, target_sq});
             // Double push
-            int double_sq = sq + 2*push_dir;
-            int double_r = r + (side == 0 ? 2 : -2);
-            if (r == start_rank && double_r >= 0 && double_r < 8 && !(all_pieces & (1ULL << double_sq))) {
-                moves.push_back(Move{sq, double_sq});
+            if(r==start_rank){
+                int double_sq = sq + 2*push_dir;
+                if(!(all_pieces & (1ULL<<double_sq))){
+                    if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,double_sq}, score_move(sq,double_sq)});
+                    else {
+                        MoveInfo info = apply_move(Move{sq,double_sq});
+                        if(!in_check(side^1)) legal.push_back({Move{sq,double_sq}, score_move(sq,double_sq)});
+                        undo_move(Move{sq,double_sq}, info);
+                    }
+                }
             }
         }
 
-        // Captures
-        for (int dc = -1; dc <= 1; dc += 2) { // left (-1) and right (+1)
-            int cap_col = c + dc;
-            int cap_row = r + (side == 0 ? 1 : -1);
-            if (cap_row >= 0 && cap_row < 8 && cap_col >= 0 && cap_col < 8) {
-                int cap_sq = cap_row * 8 + cap_col;
-                if (opp_pieces & (1ULL << cap_sq)) moves.push_back(Move{sq, cap_sq});
-                // En passant
-                if (ep_file != -1 && cap_row == (side == 0 ? 5 : 2) && cap_col == ep_file)
-                    moves.push_back(Move{sq, cap_sq});
+        // Captures (always need check)
+        for(int dc=-1;dc<=1;dc+=2){
+            int cap_col = c+dc, cap_row = r + (side==0?1:-1);
+            if(cap_row>=0 && cap_row<8 && cap_col>=0 && cap_col<8){
+                int cap_sq = cap_row*8 + cap_col;
+                if(opp_pieces & (1ULL<<cap_sq) || (ep_file!=-1 && cap_row == (side==0?5:2) && cap_col==ep_file)){
+                    MoveInfo info = apply_move(Move{sq,cap_sq});
+                    if(!in_check(side^1)) legal.push_back({Move{sq,cap_sq}, score_move(sq,cap_sq)});
+                    undo_move(Move{sq,cap_sq}, info);
+                }
             }
         }
     }
@@ -316,108 +371,115 @@ std::vector<Move> Board::generate_moves() {
     // -----------------------------
     // Knight moves
     // -----------------------------
-    const int KNIGHT_OFFSETS[8][2] = { {-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1} };
+    const int KNIGHT_OFFSETS[8][2] = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
     temp = knights;
-    while (temp) {
-        int sq = pop_lsb(temp);
-        int r = bit_to_row(sq), c = bit_to_col(sq);
-        for (auto &offset : KNIGHT_OFFSETS) {
-            int tr = r + offset[0];
-            int tc = c + offset[1];
-            if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
-                int target_sq = tr*8 + tc;
-                if (!(own_pieces & (1ULL << target_sq)))
-                    moves.push_back(Move{sq, target_sq});
+    while(temp){
+        int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
+        for(auto &off: KNIGHT_OFFSETS){
+            int tr = r+off[0], tc = c+off[1];
+            if(tr>=0 && tr<8 && tc>=0 && tc<8){
+                int target_sq = tr*8+tc;
+                if(!(own_pieces & (1ULL<<target_sq))){
+                    if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                    else {
+                        MoveInfo info = apply_move(Move{sq,target_sq});
+                        if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                        undo_move(Move{sq,target_sq}, info);
+                    }
+                }
             }
         }
     }
 
     // -----------------------------
-    // King moves
+    // King moves + castling (always need check)
     // -----------------------------
-    const int KING_OFFSETS[8][2] = { {-1,-1},{-1,0},{-1,1},{0,-1},{0,1},{1,-1},{1,0},{1,1} };
+    const int KING_OFFSETS[8][2] = {{-1,-1},{-1,0},{-1,1},{0,-1},{0,1},{1,-1},{1,0},{1,1}};
     temp = king;
-    while (temp) {
-        int sq = pop_lsb(temp);
-        int r = bit_to_row(sq), c = bit_to_col(sq);
-        for (auto &offset : KING_OFFSETS) {
-            int tr = r + offset[0];
-            int tc = c + offset[1];
-            if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
-                int target_sq = tr*8 + tc;
-                if (!(own_pieces & (1ULL << target_sq)))
-                    moves.push_back(Move{sq, target_sq});
+    while(temp){
+        int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
+        for(auto &off: KING_OFFSETS){
+            int tr = r+off[0], tc = c+off[1];
+            if(tr>=0 && tr<8 && tc>=0 && tc<8 && !(own_pieces & (1ULL<<(tr*8+tc)))){
+                MoveInfo info = apply_move(Move{sq,tr*8+tc});
+                if(!in_check(side^1)) legal.push_back({Move{sq,tr*8+tc}, score_move(sq,tr*8+tc)});
+                undo_move(Move{sq,tr*8+tc}, info);
             }
         }
     }
 
-    // -----------------------------
-    // Castling
-    // -----------------------------
-    if (!in_check(side)) {
-        if (side == 0) { // White
-            // Kingside
-            if (castling & 0b0001 && !(all_pieces & ((1ULL<<5)|(1ULL<<6))) &&
-                !is_square_attacked(5,1) && !is_square_attacked(6,1))
-                moves.push_back(Move{4,6});
-            // Queenside
-            if (castling & 0b0010 && !(all_pieces & ((1ULL<<1)|(1ULL<<2)|(1ULL<<3))) &&
-                !is_square_attacked(3,1) && !is_square_attacked(2,1))
-                moves.push_back(Move{4,2});
-        } else { // Black
-            if (castling & 0b0100 && !(all_pieces & ((1ULL<<61)|(1ULL<<62))) &&
-                !is_square_attacked(61,0) && !is_square_attacked(62,0))
-                moves.push_back(Move{60,62});
-            if (castling & 0b1000 && !(all_pieces & ((1ULL<<57)|(1ULL<<58)|(1ULL<<59))) &&
-                !is_square_attacked(59,0) && !is_square_attacked(58,0))
-                moves.push_back(Move{60,58});
+    // Castling moves (always apply + check)
+    if(!in_check(side)){
+        if(side==0){
+            if(castling & 0b0001 && !(all_pieces & ((1ULL<<5)|(1ULL<<6))) &&
+               !is_square_attacked(5,1) && !is_square_attacked(6,1))
+            {
+                MoveInfo info = apply_move(Move{4,6});
+                if(!in_check(side^1)) legal.push_back({Move{4,6},0});
+                undo_move(Move{4,6}, info);
+            }
+            if(castling & 0b0010 && !(all_pieces & ((1ULL<<1)|(1ULL<<2)|(1ULL<<3))) &&
+               !is_square_attacked(3,1) && !is_square_attacked(2,1))
+            {
+                MoveInfo info = apply_move(Move{4,2});
+                if(!in_check(side^1)) legal.push_back({Move{4,2},0});
+                undo_move(Move{4,2}, info);
+            }
+        } else {
+            if(castling & 0b0100 && !(all_pieces & ((1ULL<<61)|(1ULL<<62))) &&
+               !is_square_attacked(61,0) && !is_square_attacked(62,0))
+            {
+                MoveInfo info = apply_move(Move{60,62});
+                if(!in_check(side^1)) legal.push_back({Move{60,62},0});
+                undo_move(Move{60,62}, info);
+            }
+            if(castling & 0b1000 && !(all_pieces & ((1ULL<<57)|(1ULL<<58)|(1ULL<<59))) &&
+               !is_square_attacked(59,0) && !is_square_attacked(58,0))
+            {
+                MoveInfo info = apply_move(Move{60,58});
+                if(!in_check(side^1)) legal.push_back({Move{60,58},0});
+                undo_move(Move{60,58}, info);
+            }
         }
     }
 
     // -----------------------------
     // Sliding pieces
     // -----------------------------
-    auto generate_slides = [&](uint64_t bb, const int* directions, int num_dirs) {
-        uint64_t t = bb;
-        while (t) {
-            int sq = pop_lsb(t);
-            int r = bit_to_row(sq), c = bit_to_col(sq);
-            for (int i = 0; i < num_dirs; ++i) {
-                int dr = directions[i*2];
-                int dc = directions[i*2+1];
-                int rr = r + dr, cc = c + dc;
-                while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
-                    int target_sq = rr*8 + cc;
-                    if (own_pieces & (1ULL << target_sq)) break;
-                    moves.push_back(Move{sq, target_sq});
-                    if (opp_pieces & (1ULL << target_sq)) break;
-                    rr += dr; cc += dc;
+    auto generate_slides = [&](uint64_t bb,const int* dirs,int num_dirs){
+        uint64_t t=bb;
+        while(t){
+            int sq = pop_lsb(t), r=bit_to_row(sq), c=bit_to_col(sq);
+            for(int i=0;i<num_dirs;i++){
+                int dr=dirs[i*2], dc=dirs[i*2+1];
+                int rr=r+dr, cc=c+dc;
+                while(rr>=0 && rr<8 && cc>=0 && cc<8){
+                    int target_sq = rr*8+cc;
+                    if(own_pieces & (1ULL<<target_sq)) break;
+                    if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                    else {
+                        MoveInfo info = apply_move(Move{sq,target_sq});
+                        if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                        undo_move(Move{sq,target_sq}, info);
+                    }
+                    if(opp_pieces & (1ULL<<target_sq)) break;
+                    rr+=dr; cc+=dc;
                 }
             }
         }
     };
 
-    const int ORTH_DIRS[8] = { -1,0, 1,0, 0,-1, 0,1 };
-    const int DIAG_DIRS[8] = { -1,-1, -1,1, 1,-1, 1,1 };
-    generate_slides(bishops, DIAG_DIRS, 4);
-    generate_slides(rooks, ORTH_DIRS, 4);
-    generate_slides(queens, ORTH_DIRS, 4);
-    generate_slides(queens, DIAG_DIRS, 4);
+    const int DIAG_DIRS_SLIDES[8] = {-1,-1,-1,1,1,-1,1,1};
+    const int ORTH_DIRS_SLIDES[8] = {-1,0,1,0,0,-1,0,1};
 
-    // -----------------------------
-    // Keep only legal moves (king not left in check)
-    // -----------------------------
-    std::vector<Move> legal;
-    for (auto &m : moves) {
-        MoveInfo info = apply_move(m);
-        if (!in_check(side ^ 1)) {   // after apply, side has flipped
-            legal.push_back(m);
-        }
-        undo_move(m, info);
-    }
+    generate_slides(bishops, DIAG_DIRS_SLIDES,4);
+    generate_slides(rooks, ORTH_DIRS_SLIDES,4);
+    generate_slides(queens,ORTH_DIRS_SLIDES,4);
+    generate_slides(queens,DIAG_DIRS_SLIDES,4);
 
     return legal;
 }
+
 
 
 // -----------------------------
@@ -442,14 +504,65 @@ int Board::evaluate() {
 }
 
 // -----------------------------
-// Simple Negamax with Alpha-Beta
+// Quiescence search with delta pruning
+// -----------------------------
+int quiescence(Board &board, int alpha, int beta) {
+    int stand_pat = board.evaluate();
+
+    // Delta pruning: only allow a small margin for negative captures
+    constexpr int DELTA_MARGIN = 100; // pawn value, tweak if needed
+
+    if (stand_pat + DELTA_MARGIN < alpha)
+        return alpha;
+
+    if (stand_pat >= beta)
+        return beta;
+    if (alpha < stand_pat)
+        alpha = stand_pat;
+
+    // Generate all moves
+    auto moves_scored = board.generate_moves_scored();
+
+    for (auto &m_pair : moves_scored) {
+        Move &m = m_pair.first;
+        Board::MoveInfo info = board.apply_move(m);
+
+        bool is_capture_or_promo = info.captured_piece_type != -1 || info.promotion != -1;
+        if (is_capture_or_promo) {
+            int score = -quiescence(board, -beta, -alpha);
+            board.undo_move(m, info);
+
+            if (score >= beta)
+                return beta;
+            if (score > alpha)
+                alpha = score;
+        } else {
+            board.undo_move(m, info);
+        }
+    }
+
+    return alpha;
+}
+
+// -----------------------------
+// Negamax with quiescence at leaf nodes
 // -----------------------------
 int negamax(Board &board, int depth, int alpha, int beta) {
-    if (depth == 0) return board.evaluate();
+    if (depth == 0)
+        return quiescence(board, alpha, beta);
 
     int maxEval = -1000000;
-    auto moves = board.generate_moves();
-    for (auto &m : moves) {
+
+    auto moves_scored = board.generate_moves_scored();
+
+    // Sort moves by descending MVV-LVA score
+    std::sort(moves_scored.begin(), moves_scored.end(),
+              [](const std::pair<Move,int> &a, const std::pair<Move,int> &b) {
+                  return a.second > b.second;
+              });
+
+    for (auto &m_pair : moves_scored) {
+        Move &m = m_pair.first;
         Board::MoveInfo info = board.apply_move(m);
         int eval = -negamax(board, depth - 1, -beta, -alpha);
         board.undo_move(m, info);
@@ -458,24 +571,58 @@ int negamax(Board &board, int depth, int alpha, int beta) {
         if (eval > alpha) alpha = eval;
         if (alpha >= beta) break; // beta cutoff
     }
+
     return maxEval;
 }
 
+// -----------------------------
+// Search with quiescence integrated
+// -----------------------------
 Move Board::search(int depth) {
-    auto moves = generate_moves();
-    if (moves.empty()) return Move{0,0}; // no moves
+    auto moves = generate_moves_scored();
+    if (moves.empty()) return Move{0,0};
 
-    Move bestMove = moves[0];
+    Move bestMove = moves[0].first;
     int bestScore = -1000000;
 
     for (auto &m : moves) {
-        Board::MoveInfo info = apply_move(m);
+        Board::MoveInfo info = apply_move(m.first);
         int score = -negamax(*this, depth - 1, -1000000, 1000000);
-        undo_move(m, info);
+        undo_move(m.first, info);
+
         if (score > bestScore) {
             bestScore = score;
-            bestMove = m;
+            bestMove = m.first;
         }
     }
+    return bestMove;
+}
+
+Move Board::search_iterative(int max_depth) {
+    Move bestMove = {0, 0};
+    int bestScore = -1000000;
+
+    for (int depth = 1; depth <= max_depth; ++depth) {
+        auto moves = generate_moves_scored();
+        if (moves.empty()) break;
+
+        Move currentBest = moves[0].first;
+        int currentBestScore = -1000000;
+
+        for (auto &m : moves) {
+            Board::MoveInfo info = apply_move(m.first);
+            int score = -negamax(*this, depth - 1, -1000000, 1000000);
+            undo_move(m.first, info);
+
+            if (score > currentBestScore) {
+                currentBestScore = score;
+                currentBest = m.first;
+            }
+        }
+
+        bestMove = currentBest;
+        bestScore = currentBestScore;
+    }
+
     return bestMove;
 }

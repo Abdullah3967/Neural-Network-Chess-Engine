@@ -101,7 +101,7 @@ class MainPvAI:
                     self.board.side_to_move = 'black'
 
                     # Get AI move
-                    ai_move = find_best_move_cpp(self.board, depth=3)
+                    ai_move = find_best_move_cpp(self.board, depth=8)
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move

@@ -237,7 +237,7 @@ def find_best_move(gui_board, color, depth=2):
     return None
 
 
-def find_best_move_cpp(gui_board, depth=2):
+def find_best_move_cpp(gui_board, depth=5):
     """
     Finds the best move using the C++ engine and returns GUI-friendly coordinates:
     (init_row, init_col, final_row, final_col)

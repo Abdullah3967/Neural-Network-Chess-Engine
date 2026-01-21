@@ -19,29 +19,35 @@ PYBIND11_MODULE(cpp_engine, m) {
         .def_readwrite("to_sq", &Move::to_sq);
 
     // Expose Board class
-    py::class_<Board>(m, "Board")
-        .def(py::init<>())
-        .def("from_python", &Board::from_python, 
-             py::arg("bitboards"), py::arg("side"), py::arg("castling"), py::arg("ep_file"))
-        .def("generate_moves", &Board::generate_moves)
-        .def("apply_move", &Board::apply_move)
-        .def("undo_move", &Board::undo_move)
-        .def("evaluate", &Board::evaluate)
-        // Wrap search to return GUI-ready coordinates
-        .def("search", [](Board &b, int depth) {
-            Move m = b.search(depth);
+    // Instead of exposing generate_moves, expose scored search only
+py::class_<Board>(m, "Board")
+    .def(py::init<>())
+    .def("from_python", &Board::from_python, 
+         py::arg("bitboards"), py::arg("side"), py::arg("castling"), py::arg("ep_file"))
+    // .def("generate_moves", &Board::generate_moves) // remove or comment
+    .def("search", [](Board &b, int depth) {
+        Move m = b.search(depth); // still returns Move
+        auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
+        auto [to_row, to_col]     = sq_to_rowcol(m.to_sq);
 
-            // Engine: 0 = a1 (bottom-left)
-            // GUI: row 0 = top
-            auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
-            auto [to_row, to_col]     = sq_to_rowcol(m.to_sq);
+        from_row = 7 - from_row; // flip vertically
+        to_row   = 7 - to_row;   // flip vertically
 
-            from_row = 7 - from_row; // flip vertically
-            to_row   = 7 - to_row;   // flip vertically
+        return py::make_tuple(from_row, from_col, to_row, to_col);
+    }, py::arg("depth"))
+    .def("search_iterative", [](Board &b, int max_depth) {
+        Move m = b.search_iterative(max_depth);
+        auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
+        auto [to_row, to_col]     = sq_to_rowcol(m.to_sq);
 
-            return py::make_tuple(from_row, from_col, to_row, to_col);
-        }, py::arg("depth"));
+        from_row = 7 - from_row;
+        to_row   = 7 - to_row;
+
+        return py::make_tuple(from_row, from_col, to_row, to_col);
+    }, py::arg("max_depth"));
+
 }
+
 
 
 
