@@ -255,7 +255,7 @@ bool Board::in_check(int side_to_check) const {
 
 
 // -----------------------------
-// Generate moves
+// Generate moves (fully safe)
 // -----------------------------
 std::vector<Move> Board::generate_moves() {
     std::vector<Move> moves;
@@ -274,108 +274,109 @@ std::vector<Move> Board::generate_moves() {
     for (int i = base; i < base + 6; ++i) own_pieces |= bitboards[i];
     uint64_t opp_pieces = all_pieces & ~own_pieces;
 
-    
-// Pawn moves    
-uint64_t temp = pawns;
-int push_dir = side == 0 ? 8 : -8;
-int start_rank = side == 0 ? 1 : 6;
+    // -----------------------------
+    // Pawn moves
+    // -----------------------------
+    uint64_t temp = pawns;
+    int push_dir = side == 0 ? 8 : -8;
+    int start_rank = side == 0 ? 1 : 6;
 
-while (temp) {
-    int sq = pop_lsb(temp);
-    int r = bit_to_row(sq);
-    int c = bit_to_col(sq);
+    while (temp) {
+        int sq = pop_lsb(temp);
+        int r = bit_to_row(sq);
+        int c = bit_to_col(sq);
 
-    int target_sq = sq + push_dir;
-    if (target_sq >= 0 && target_sq < 64 && !(all_pieces & (1ULL << target_sq))) {
-        moves.push_back(Move{sq, target_sq});
-        int double_sq = sq + 2*push_dir;
-        if (r == start_rank && !(all_pieces & (1ULL << double_sq))) {
-            moves.push_back(Move{sq, double_sq});
+        // Forward move
+        int target_sq = sq + push_dir;
+        int target_r = r + (side == 0 ? 1 : -1);
+        if (target_r >= 0 && target_r < 8 && !(all_pieces & (1ULL << target_sq))) {
+            moves.push_back(Move{sq, target_sq});
+            // Double push
+            int double_sq = sq + 2*push_dir;
+            int double_r = r + (side == 0 ? 2 : -2);
+            if (r == start_rank && double_r >= 0 && double_r < 8 && !(all_pieces & (1ULL << double_sq))) {
+                moves.push_back(Move{sq, double_sq});
+            }
+        }
+
+        // Captures
+        for (int dc = -1; dc <= 1; dc += 2) { // left (-1) and right (+1)
+            int cap_col = c + dc;
+            int cap_row = r + (side == 0 ? 1 : -1);
+            if (cap_row >= 0 && cap_row < 8 && cap_col >= 0 && cap_col < 8) {
+                int cap_sq = cap_row * 8 + cap_col;
+                if (opp_pieces & (1ULL << cap_sq)) moves.push_back(Move{sq, cap_sq});
+                // En passant
+                if (ep_file != -1 && cap_row == (side == 0 ? 5 : 2) && cap_col == ep_file)
+                    moves.push_back(Move{sq, cap_sq});
+            }
         }
     }
 
-    int left = sq + push_dir - 1;
-    int right = sq + push_dir + 1;
-    if (left >= 0 && left < 64 && (opp_pieces & (1ULL << left))) moves.push_back(Move{sq, left});
-    if (right >= 0 && right < 64 && (opp_pieces & (1ULL << right))) moves.push_back(Move{sq, right});
-
-    // --- En passant ---
-    if (ep_file != -1) {
-        int ep_target_rank = side == 0 ? 5 : 2;
-        int pawn_rank      = side == 0 ? 4 : 3;
-
-        if (r == pawn_rank && (c == ep_file - 1 || c == ep_file + 1)) {
-            int ep_sq = ep_target_rank * 8 + ep_file;
-            moves.push_back(Move{sq, ep_sq});
-        }
-    }
-}
-
-
-
-
+    // -----------------------------
     // Knight moves
-    const int KNIGHT_OFFSETS[8] = { 17, 15, 10, 6, -17, -15, -10, -6 };
+    // -----------------------------
+    const int KNIGHT_OFFSETS[8][2] = { {-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1} };
     temp = knights;
     while (temp) {
         int sq = pop_lsb(temp);
-        for (int shift : KNIGHT_OFFSETS) {
-            int target = sq + shift;
-            if (target >= 0 && target < 64 && !(own_pieces & (1ULL << target)))
-                moves.push_back(Move{sq, target});
+        int r = bit_to_row(sq), c = bit_to_col(sq);
+        for (auto &offset : KNIGHT_OFFSETS) {
+            int tr = r + offset[0];
+            int tc = c + offset[1];
+            if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+                int target_sq = tr*8 + tc;
+                if (!(own_pieces & (1ULL << target_sq)))
+                    moves.push_back(Move{sq, target_sq});
+            }
         }
     }
 
+    // -----------------------------
     // King moves
-    const int KING_OFFSETS[8] = { 1, -1, 8, -8, 9, 7, -9, -7 };
+    // -----------------------------
+    const int KING_OFFSETS[8][2] = { {-1,-1},{-1,0},{-1,1},{0,-1},{0,1},{1,-1},{1,0},{1,1} };
     temp = king;
     while (temp) {
         int sq = pop_lsb(temp);
-        for (int shift : KING_OFFSETS) {
-            int target = sq + shift;
-            if (target >= 0 && target < 64 && !(own_pieces & (1ULL << target)))
-                moves.push_back(Move{sq, target});
+        int r = bit_to_row(sq), c = bit_to_col(sq);
+        for (auto &offset : KING_OFFSETS) {
+            int tr = r + offset[0];
+            int tc = c + offset[1];
+            if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+                int target_sq = tr*8 + tc;
+                if (!(own_pieces & (1ULL << target_sq)))
+                    moves.push_back(Move{sq, target_sq});
+            }
         }
     }
-        // Castling
+
+    // -----------------------------
+    // Castling
+    // -----------------------------
     if (!in_check(side)) {
         if (side == 0) { // White
-            // King on e1 = square 4
-            if (castling & 0b0001) { // White kingside
-                if (!(all_pieces & ((1ULL << 5) | (1ULL << 6))) &&
-                    !is_square_attacked(5, 1) &&
-                    !is_square_attacked(6, 1)) {
-                    moves.push_back(Move{4, 6});
-                }
-            }
-            if (castling & 0b0010) { // White queenside
-                if (!(all_pieces & ((1ULL << 1) | (1ULL << 2) | (1ULL << 3))) &&
-                    !is_square_attacked(3, 1) &&
-                    !is_square_attacked(2, 1)) {
-                    moves.push_back(Move{4, 2});
-                }
-            }
+            // Kingside
+            if (castling & 0b0001 && !(all_pieces & ((1ULL<<5)|(1ULL<<6))) &&
+                !is_square_attacked(5,1) && !is_square_attacked(6,1))
+                moves.push_back(Move{4,6});
+            // Queenside
+            if (castling & 0b0010 && !(all_pieces & ((1ULL<<1)|(1ULL<<2)|(1ULL<<3))) &&
+                !is_square_attacked(3,1) && !is_square_attacked(2,1))
+                moves.push_back(Move{4,2});
         } else { // Black
-            // King on e8 = square 60
-            if (castling & 0b0100) { // Black kingside
-                if (!(all_pieces & ((1ULL << 61) | (1ULL << 62))) &&
-                    !is_square_attacked(61, 0) &&
-                    !is_square_attacked(62, 0)) {
-                    moves.push_back(Move{60, 62});
-                }
-            }
-            if (castling & 0b1000) { // Black queenside
-                if (!(all_pieces & ((1ULL << 57) | (1ULL << 58) | (1ULL << 59))) &&
-                    !is_square_attacked(59, 0) &&
-                    !is_square_attacked(58, 0)) {
-                    moves.push_back(Move{60, 58});
-                }
-            }
+            if (castling & 0b0100 && !(all_pieces & ((1ULL<<61)|(1ULL<<62))) &&
+                !is_square_attacked(61,0) && !is_square_attacked(62,0))
+                moves.push_back(Move{60,62});
+            if (castling & 0b1000 && !(all_pieces & ((1ULL<<57)|(1ULL<<58)|(1ULL<<59))) &&
+                !is_square_attacked(59,0) && !is_square_attacked(58,0))
+                moves.push_back(Move{60,58});
         }
     }
 
-
+    // -----------------------------
     // Sliding pieces
+    // -----------------------------
     auto generate_slides = [&](uint64_t bb, const int* directions, int num_dirs) {
         uint64_t t = bb;
         while (t) {
@@ -403,17 +404,21 @@ while (temp) {
     generate_slides(queens, ORTH_DIRS, 4);
     generate_slides(queens, DIAG_DIRS, 4);
 
+    // -----------------------------
+    // Keep only legal moves (king not left in check)
+    // -----------------------------
     std::vector<Move> legal;
-for (auto &m : moves) {
-    MoveInfo info = apply_move(m);
-    if (!in_check(side ^ 1)) {   // after apply, side has flipped
-        legal.push_back(m);
+    for (auto &m : moves) {
+        MoveInfo info = apply_move(m);
+        if (!in_check(side ^ 1)) {   // after apply, side has flipped
+            legal.push_back(m);
+        }
+        undo_move(m, info);
     }
-    undo_move(m, info);
-}
-return legal;
 
+    return legal;
 }
+
 
 // -----------------------------
 // Evaluate board
