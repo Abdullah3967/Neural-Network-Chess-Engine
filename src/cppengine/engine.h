@@ -31,6 +31,7 @@ public:
         int rook_to = -1;
         int prev_ep = -1;
         int prev_castling = 0;
+        int moving_piece_type = -1;
     };
 
     MoveInfo apply_move(const Move& m);

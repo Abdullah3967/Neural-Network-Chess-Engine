@@ -5,6 +5,16 @@
 #include <cmath>
 #include <algorithm>
 #include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <iomanip> 
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <cstdint>
+#include <array>
+
+
 #ifdef _MSC_VER
 #include <intrin.h>  // for __popcnt64
 #endif
@@ -12,6 +22,24 @@
 // -----------------------------
 // Helpers
 // -----------------------------
+
+
+// helper - small popcount (portable)
+static int popcount64(uint64_t x) {
+    int c = 0;
+    while (x) { x &= (x - 1); ++c; }
+    return c;
+}
+
+static void dump_bitboards(const std::array<uint64_t,12>& bb, std::ostream &o = std::cerr) {
+    for (int i = 0; i < 12; ++i) {
+        o << " bb[" << std::hex << i << "]=" << bb[i];
+    }
+    o << std::dec << "\n";
+}
+
+
+
 
 inline int bit_to_row(int sq) { return sq / 8; }
 inline int bit_to_col(int sq) { return sq % 8; }
@@ -47,12 +75,11 @@ void Board::from_python(const std::array<uint64_t,12>& bb, int s, int cast, int 
     castling = cast;
     ep_file = ep;
 }
-
 // -----------------------------
-// Apply / undo move
+// Apply move (robust version)
 // -----------------------------
 Board::MoveInfo Board::apply_move(const Move& m) {
-   Board::MoveInfo info;
+    Board::MoveInfo info{};
     info.from_sq = m.from_sq;
     info.to_sq   = m.to_sq;
     info.prev_ep = ep_file;
@@ -60,123 +87,183 @@ Board::MoveInfo Board::apply_move(const Move& m) {
     info.promotion = -1;
     info.castling = false;
     info.captured_piece_type = -1;
+    info.captured_piece_bb = 0;
+    info.moving_piece_type = -1;
 
-    // Determine moving piece
-    int moving_piece_type = -1;
+    // Validate squares BEFORE touching board
+    if (m.from_sq < 0 || m.from_sq > 63 || m.to_sq < 0 || m.to_sq > 63) {
+        std::cerr << "apply_move: invalid square\n";
+        std::abort();
+    }
+
+    // 1) Find moving piece
+    int orig_moving = -1;
     for (int i = 0; i < 12; ++i) {
         if (bitboards[i] & (1ULL << m.from_sq)) {
-            moving_piece_type = i;
+            orig_moving = i;
             break;
         }
     }
+    if (orig_moving == -1) {
+        std::cerr << "apply_move: no piece at from_sq " << m.from_sq
+                  << " side=" << side << "\n";
+        std::abort();
+    }
+    info.moving_piece_type = orig_moving;
 
-    // Remove from origin
-    bitboards[moving_piece_type] &= ~(1ULL << m.from_sq);
+    // 2) Remove moving piece
+    bitboards[orig_moving] &= ~(1ULL << m.from_sq);
 
-    // Handle normal capture
+    // 3) Normal capture
     for (int i = 0; i < 12; ++i) {
         if (bitboards[i] & (1ULL << m.to_sq)) {
-            info.captured_piece_bb = 1ULL << m.to_sq;
+            info.captured_piece_bb = (1ULL << m.to_sq);
             info.captured_piece_type = i;
             bitboards[i] &= ~(1ULL << m.to_sq);
             break;
         }
     }
-      // --- En-passant capture ---
-    // Pawn moves diagonally but no normal capture occurred
-    if (moving_piece_type % 6 == 0 && info.captured_piece_type == -1 &&
-        (m.from_sq % 8 != m.to_sq % 8)) {
-        int cap_sq = side == 0 ? m.to_sq - 8 : m.to_sq + 8;  // captured pawn square
-        int cap_type = side == 0 ? 6 : 0;                   // captured pawn type
-        info.captured_piece_bb = 1ULL << cap_sq;
+
+    // 4) En-passant
+    if ((orig_moving % 6 == 0) &&
+        info.captured_piece_type == -1 &&
+        (m.from_sq % 8 != m.to_sq % 8) &&
+        ep_file == (m.to_sq % 8)) {
+
+        int cap_sq = (side == 0) ? (m.to_sq - 8) : (m.to_sq + 8);
+        if (cap_sq < 0 || cap_sq > 63) {
+            std::cerr << "apply_move: EP square invalid\n";
+            std::abort();
+        }
+
+        int cap_type = (side == 0) ? 6 : 0;
+        info.captured_piece_bb = (1ULL << cap_sq);
         info.captured_piece_type = cap_type;
         bitboards[cap_type] &= ~(1ULL << cap_sq);
     }
 
-   if (moving_piece_type % 6 == 0) {
+    // 5) Promotion
+    int final_piece_index = orig_moving;
+    if (orig_moving % 6 == 0) {
         int rank = m.to_sq / 8;
-        if ((side == 0 && rank == 7) || (side == 1 && rank == 0)) {
-            moving_piece_type = (side == 0 ? 4 : 10); // promote to queen
-            info.promotion = moving_piece_type;
+        if ((orig_moving < 6 && rank == 7) || (orig_moving >= 6 && rank == 0)) {
+            final_piece_index = (orig_moving < 6 ? 4 : 10);
+            info.promotion = final_piece_index;
         }
     }
- // Castling
-    if (moving_piece_type % 6 == 5 && abs((m.to_sq % 8) - (m.from_sq % 8)) == 2) {
+
+    // 6) Castling rook move only
+    int file_diff = (m.to_sq % 8) - (m.from_sq % 8);
+    if ((orig_moving % 6 == 5) && std::abs(file_diff) == 2) {
         info.castling = true;
-        if (m.to_sq % 8 == 6) { // kingside
+
+        if ((m.to_sq % 8) == 6) {
             info.rook_from = m.from_sq + 3;
             info.rook_to   = m.from_sq + 1;
-        } else { // queenside
+        } else {
             info.rook_from = m.from_sq - 4;
             info.rook_to   = m.from_sq - 1;
         }
-        bitboards[(moving_piece_type / 6) * 6 + 3] &= ~(1ULL << info.rook_from);
-        bitboards[(moving_piece_type / 6) * 6 + 3] |= 1ULL << info.rook_to;
+
+        int rook_index = ((orig_moving < 6) ? 0 : 6) + 3;
+        if (!(bitboards[rook_index] & (1ULL << info.rook_from))) {
+            std::cerr << "apply_move: castling rook missing\n";
+            std::abort();
+        }
+
+        bitboards[rook_index] &= ~(1ULL << info.rook_from);
+        bitboards[rook_index] |=  (1ULL << info.rook_to);
     }
 
-    // Move piece to destination
-    bitboards[moving_piece_type] |= 1ULL << m.to_sq;
+    // 7) Place piece
+    bitboards[final_piece_index] |= (1ULL << m.to_sq);
 
-    // Set en-passant square for double pawn push
+    // 8) EP file
     ep_file = -1;
-    if (moving_piece_type % 6 == 0 && abs((m.to_sq / 8) - (m.from_sq / 8)) == 2) {
+    if ((orig_moving % 6 == 0) &&
+        std::abs((m.to_sq / 8) - (m.from_sq / 8)) == 2) {
         ep_file = m.from_sq % 8;
     }
 
-    // Update castling rights
-    if (moving_piece_type % 6 == 5) { // king
-        if (side == 0) castling &= 0b0011;
-        else castling &= 0b1100;
+    // 9) Castling rights
+    if (orig_moving % 6 == 5) {
+        if (orig_moving < 6) castling &= ~3;
+        else castling &= ~12;
     }
-    if (moving_piece_type % 6 == 3) { // rook
-        if (m.from_sq == 0) castling &= 0b1110;
-        if (m.from_sq == 7) castling &= 0b1101;
-        if (m.from_sq == 56) castling &= 0b1011;
-        if (m.from_sq == 63) castling &= 0b0111;
+    if (orig_moving % 6 == 3) {
+        if (m.from_sq == 0)  castling &= ~(1<<1);
+        if (m.from_sq == 7)  castling &= ~(1<<0);
+        if (m.from_sq == 56) castling &= ~(1<<3);
+        if (m.from_sq == 63) castling &= ~(1<<2);
     }
 
-    // Flip side
+    // 10) Flip side
     side ^= 1;
+
+    if (!bitboards[5] || !bitboards[11]) {
+        std::cerr << "KING LOST in apply_move\n";
+        std::abort();
+    }
+
     return info;
 }
 
-void Board::undo_move(const Move& m, const Board::MoveInfo& info) {
-    // Flip side back
-    side ^= 1;
 
-    // Restore castling and ep
+// -----------------------------
+// Undo move (robust version)
+// -----------------------------
+void Board::undo_move(const Move& m, const Board::MoveInfo& info) {
+    side ^= 1;
     castling = info.prev_castling;
     ep_file = info.prev_ep;
 
-    // Determine moved piece
-    int moving_piece_type = -1;
+    int orig_moving = info.moving_piece_type;
+    if (orig_moving < 0 || orig_moving > 11) {
+        std::cerr << "undo_move: invalid moving piece\n";
+        std::abort();
+    }
+
+    // Remove piece from to_sq
+    bool found = false;
     for (int i = 0; i < 12; ++i) {
         if (bitboards[i] & (1ULL << m.to_sq)) {
-            moving_piece_type = i;
+            bitboards[i] &= ~(1ULL << m.to_sq);
+            found = true;
             break;
         }
     }
-
-    // Remove from destination
-    bitboards[moving_piece_type] &= ~(1ULL << m.to_sq);
-
-    // Undo promotion
-    if (info.promotion != -1) moving_piece_type = side == 0 ? 0 : 6;
-
-    // Restore piece to origin
-    bitboards[moving_piece_type] |= 1ULL << m.from_sq;
-
-    // Restore captured
-    if (info.captured_piece_type != -1) {
-        bitboards[info.captured_piece_type] |= info.captured_piece_bb;
+    if (!found) {
+        std::cerr << "undo_move: nothing on to_sq\n";
+        std::abort();
     }
 
-    // Undo castling rook
+    // Restore mover
+    if (info.promotion != -1) {
+        int pawn_index = (orig_moving < 6) ? 0 : 6;
+        bitboards[pawn_index] |= (1ULL << m.from_sq);
+    } else {
+        bitboards[orig_moving] |= (1ULL << m.from_sq);
+    }
+
+    // Restore capture
+    if (info.captured_piece_type != -1)
+        bitboards[info.captured_piece_type] |= info.captured_piece_bb;
+
+    // Undo rook for castling
     if (info.castling) {
-        bitboards[(moving_piece_type / 6) * 6 + 3] &= ~(1ULL << info.rook_to);
-        bitboards[(moving_piece_type / 6) * 6 + 3] |= 1ULL << info.rook_from;
+        int rook_index = ((orig_moving < 6) ? 0 : 6) + 3;
+        bitboards[rook_index] &= ~(1ULL << info.rook_to);
+        bitboards[rook_index] |=  (1ULL << info.rook_from);
+    }
+
+    if (!bitboards[5] || !bitboards[11]) {
+        std::cerr << "KING LOST in undo_move\n";
+        std::abort();
     }
 }
+
+
+
 bool Board::is_square_attacked(int sq, int by_side) const {
     int base = by_side == 0 ? 0 : 6;
 
@@ -262,9 +349,6 @@ bool Board::in_check(int side_to_check) const {
 
 
 
-// -----------------------------
-// Generate moves (fully safe) with MVV-LVA scores
-// -----------------------------
 std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     std::vector<std::pair<Move,int>> legal;
 
@@ -282,6 +366,9 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     for (int i = base; i < base + 6; ++i) own_pieces |= bitboards[i];
     uint64_t opp_pieces = all_pieces & ~own_pieces;
 
+    // Opponent king bitboard: index 11 if we are white (side==0), else 5
+    uint64_t opp_king_bb = (side == 0) ? bitboards[11] : bitboards[5];
+
     auto score_move = [&](int from_sq, int to_sq) -> int {
         int captured_type = -1, attacker_type = -1;
         for (int i = 0; i < 12; ++i){
@@ -296,11 +383,16 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     // -----------------------------
     int king_sq = -1;
     uint64_t king_bb = king;
+    if (king_bb) {
 #ifdef _MSC_VER
-    king_sq = _tzcnt_u64(king_bb);
+        king_sq = _tzcnt_u64(king_bb);
 #else
-    king_sq = __builtin_ctzll(king_bb);
+        king_sq = __builtin_ctzll(king_bb);
 #endif
+    } else {
+        // Shouldn't happen: missing king; return empty list (or abort)
+        return legal;
+    }
 
     uint64_t sensitive = 0ULL;
     const int ORTH_DIRS[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
@@ -323,27 +415,27 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     // -----------------------------
     // Pawn moves
     // -----------------------------
-    int push_dir = side==0?8:-8;
-    int start_rank = side==0?1:6;
+    int push_dir = side==0 ? 8 : -8;
+    int start_rank = side==0 ? 1 : 6;
     uint64_t temp = pawns;
     while(temp){
         int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
 
         // Single push
-        int target_sq = sq+push_dir;
-        if(!(all_pieces & (1ULL<<target_sq))){
-            bool needs_check = sensitive & (1ULL<<sq) || ((side==0 && r==6)||(side==1 && r==1));
-            if(!needs_check) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+        int target_sq = sq + push_dir;
+        if (target_sq >= 0 && target_sq < 64 && !(all_pieces & (1ULL<<target_sq))) {
+            bool needs_check = (sensitive & (1ULL<<sq)) || ((side==0 && r==6)||(side==1 && r==1));
+            if (!needs_check) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
             else {
                 MoveInfo info = apply_move(Move{sq,target_sq});
-                if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                if (!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
                 undo_move(Move{sq,target_sq}, info);
             }
 
             // Double push
             if(r==start_rank){
                 int double_sq = sq + 2*push_dir;
-                if(!(all_pieces & (1ULL<<double_sq))){
+                if (double_sq >=0 && double_sq < 64 && !(all_pieces & (1ULL<<double_sq))) {
                     if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,double_sq}, score_move(sq,double_sq)});
                     else {
                         MoveInfo info = apply_move(Move{sq,double_sq});
@@ -354,15 +446,22 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
             }
         }
 
-        // Captures (always need check)
-        for(int dc=-1;dc<=1;dc+=2){
-            int cap_col = c+dc, cap_row = r + (side==0?1:-1);
+        // Captures (including en-passant)
+        for(int dc=-1; dc<=1; dc+=2){
+            int cap_col = c+dc, cap_row = r + (side==0 ? 1 : -1);
             if(cap_row>=0 && cap_row<8 && cap_col>=0 && cap_col<8){
                 int cap_sq = cap_row*8 + cap_col;
-                if(opp_pieces & (1ULL<<cap_sq) || (ep_file!=-1 && cap_row == (side==0?5:2) && cap_col==ep_file)){
-                    MoveInfo info = apply_move(Move{sq,cap_sq});
-                    if(!in_check(side^1)) legal.push_back({Move{sq,cap_sq}, score_move(sq,cap_sq)});
-                    undo_move(Move{sq,cap_sq}, info);
+                bool is_capture = (opp_pieces & (1ULL<<cap_sq)) != 0;
+                bool is_ep = (ep_file != -1 && cap_col == ep_file && cap_row == (side==0?5:2));
+                if (is_capture || is_ep) {
+                    // **Skip moves that capture the opponent king**
+                    if (opp_king_bb & (1ULL<<cap_sq)) {
+                        // skip (illegal/invalid)
+                    } else {
+                        MoveInfo info = apply_move(Move{sq,cap_sq});
+                        if(!in_check(side^1)) legal.push_back({Move{sq,cap_sq}, score_move(sq,cap_sq)});
+                        undo_move(Move{sq,cap_sq}, info);
+                    }
                 }
             }
         }
@@ -379,20 +478,23 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
             int tr = r+off[0], tc = c+off[1];
             if(tr>=0 && tr<8 && tc>=0 && tc<8){
                 int target_sq = tr*8+tc;
-                if(!(own_pieces & (1ULL<<target_sq))){
-                    if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                    else {
-                        MoveInfo info = apply_move(Move{sq,target_sq});
-                        if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                        undo_move(Move{sq,target_sq}, info);
-                    }
+                // skip own pieces
+                if(own_pieces & (1ULL<<target_sq)) continue;
+                // skip capturing king
+                if(opp_king_bb & (1ULL<<target_sq)) continue;
+
+                if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                else {
+                    MoveInfo info = apply_move(Move{sq,target_sq});
+                    if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                    undo_move(Move{sq,target_sq}, info);
                 }
             }
         }
     }
 
     // -----------------------------
-    // King moves + castling (always need check)
+    // King moves (always need check)
     // -----------------------------
     const int KING_OFFSETS[8][2] = {{-1,-1},{-1,0},{-1,1},{0,-1},{0,1},{1,-1},{1,0},{1,1}};
     temp = king;
@@ -400,51 +502,81 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
         int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
         for(auto &off: KING_OFFSETS){
             int tr = r+off[0], tc = c+off[1];
-            if(tr>=0 && tr<8 && tc>=0 && tc<8 && !(own_pieces & (1ULL<<(tr*8+tc)))){
-                MoveInfo info = apply_move(Move{sq,tr*8+tc});
-                if(!in_check(side^1)) legal.push_back({Move{sq,tr*8+tc}, score_move(sq,tr*8+tc)});
-                undo_move(Move{sq,tr*8+tc}, info);
+            if(tr>=0 && tr<8 && tc>=0 && tc<8){
+                int target_sq = tr*8+tc;
+                if(!(own_pieces & (1ULL<<target_sq))) {
+                    // don't allow king to move onto opponent king (shouldn't occur but safe)
+                    if(opp_king_bb & (1ULL<<target_sq)) continue;
+
+                    MoveInfo info = apply_move(Move{sq,target_sq});
+                    if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
+                    undo_move(Move{sq,target_sq}, info);
+                }
             }
         }
     }
 
-    // Castling moves (always apply + check)
-    if(!in_check(side)){
-        if(side==0){
-            if(castling & 0b0001 && !(all_pieces & ((1ULL<<5)|(1ULL<<6))) &&
-               !is_square_attacked(5,1) && !is_square_attacked(6,1))
-            {
-                MoveInfo info = apply_move(Move{4,6});
-                if(!in_check(side^1)) legal.push_back({Move{4,6},0});
-                undo_move(Move{4,6}, info);
+   // Castling moves (always apply + check) — SAFER: ensure king/rook exist before attempting
+if (!in_check(side)) {
+    int king_base_index = base + 5; // index of our king bitboard
+    // get the single king square we computed earlier (king_sq)
+    // Ensure king_sq is the canonical home square before offering castle moves:
+    if (side == 0) {
+        // white: king home should be e1 (sq 4) to castle
+        const int white_king_home = 4;
+        if ((bitboards[king_base_index] & (1ULL << white_king_home)) != 0) {
+            // kingside
+            if ((castling & 0b0001) &&
+                !(all_pieces & ((1ULL<<5) | (1ULL<<6)))) {
+                // ensure rook exists at h1
+                if (bitboards[base + 3] & (1ULL << 7)) {
+                    MoveInfo info = apply_move(Move{white_king_home, 6});
+                    if (!in_check(side^1)) legal.push_back({Move{white_king_home,6}, 0});
+                    undo_move(Move{white_king_home,6}, info);
+                }
             }
-            if(castling & 0b0010 && !(all_pieces & ((1ULL<<1)|(1ULL<<2)|(1ULL<<3))) &&
-               !is_square_attacked(3,1) && !is_square_attacked(2,1))
-            {
-                MoveInfo info = apply_move(Move{4,2});
-                if(!in_check(side^1)) legal.push_back({Move{4,2},0});
-                undo_move(Move{4,2}, info);
+            // queenside
+            if ((castling & 0b0010) &&
+                !(all_pieces & ((1ULL<<1) | (1ULL<<2) | (1ULL<<3)))) {
+                // ensure rook exists at a1
+                if (bitboards[base + 3] & (1ULL << 0)) {
+                    MoveInfo info = apply_move(Move{white_king_home, 2});
+                    if (!in_check(side^1)) legal.push_back({Move{white_king_home,2}, 0});
+                    undo_move(Move{white_king_home,2}, info);
+                }
             }
-        } else {
-            if(castling & 0b0100 && !(all_pieces & ((1ULL<<61)|(1ULL<<62))) &&
-               !is_square_attacked(61,0) && !is_square_attacked(62,0))
-            {
-                MoveInfo info = apply_move(Move{60,62});
-                if(!in_check(side^1)) legal.push_back({Move{60,62},0});
-                undo_move(Move{60,62}, info);
+        } // end if king at home
+    } else {
+        // black: king home should be e8 (sq 60)
+        const int black_king_home = 60;
+        if ((bitboards[king_base_index] & (1ULL << black_king_home)) != 0) {
+            // kingside
+            if ((castling & 0b0100) &&
+                !(all_pieces & ((1ULL<<61) | (1ULL<<62)))) {
+                // ensure rook exists at h8
+                if (bitboards[base + 3] & (1ULL << 63)) {
+                    MoveInfo info = apply_move(Move{black_king_home, 62});
+                    if (!in_check(side^1)) legal.push_back({Move{black_king_home,62}, 0});
+                    undo_move(Move{black_king_home,62}, info);
+                }
             }
-            if(castling & 0b1000 && !(all_pieces & ((1ULL<<57)|(1ULL<<58)|(1ULL<<59))) &&
-               !is_square_attacked(59,0) && !is_square_attacked(58,0))
-            {
-                MoveInfo info = apply_move(Move{60,58});
-                if(!in_check(side^1)) legal.push_back({Move{60,58},0});
-                undo_move(Move{60,58}, info);
+            // queenside
+            if ((castling & 0b1000) &&
+                !(all_pieces & ((1ULL<<57) | (1ULL<<58) | (1ULL<<59)))) {
+                // ensure rook exists at a8
+                if (bitboards[base + 3] & (1ULL << 56)) {
+                    MoveInfo info = apply_move(Move{black_king_home, 58});
+                    if (!in_check(side^1)) legal.push_back({Move{black_king_home,58}, 0});
+                    undo_move(Move{black_king_home,58}, info);
+                }
             }
-        }
+        } // end if king at home
     }
+}
+
 
     // -----------------------------
-    // Sliding pieces
+    // Sliding pieces (bishops, rooks, queens)
     // -----------------------------
     auto generate_slides = [&](uint64_t bb,const int* dirs,int num_dirs){
         uint64_t t=bb;
@@ -456,6 +588,9 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
                 while(rr>=0 && rr<8 && cc>=0 && cc<8){
                     int target_sq = rr*8+cc;
                     if(own_pieces & (1ULL<<target_sq)) break;
+                    // if target is opponent king skip
+                    if(opp_king_bb & (1ULL<<target_sq)) break;
+
                     if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
                     else {
                         MoveInfo info = apply_move(Move{sq,target_sq});
@@ -479,7 +614,6 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
 
     return legal;
 }
-
 
 
 // -----------------------------
@@ -562,15 +696,24 @@ int negamax(Board &board, int depth, int alpha, int beta) {
               });
 
     for (auto &m_pair : moves_scored) {
-        Move &m = m_pair.first;
-        Board::MoveInfo info = board.apply_move(m);
-        int eval = -negamax(board, depth - 1, -beta, -alpha);
-        board.undo_move(m, info);
+    Move &m = m_pair.first;
+    Board::MoveInfo info = board.apply_move(m);
 
-        if (eval > maxEval) maxEval = eval;
-        if (eval > alpha) alpha = eval;
-        if (alpha >= beta) break; // beta cutoff
+    int eval;
+    try {
+        eval = -negamax(board, depth - 1, -beta, -alpha);
+    } catch (...) {
+        board.undo_move(m, info);
+        throw;
     }
+
+    board.undo_move(m, info);
+
+    if (eval > maxEval) maxEval = eval;
+    if (eval > alpha) alpha = eval;
+    if (alpha >= beta) break;
+}
+
 
     return maxEval;
 }

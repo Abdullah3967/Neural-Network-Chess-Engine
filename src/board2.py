@@ -1009,3 +1009,26 @@ class Board:
         ep_file = -1 if self.en_passant_file is None else self.en_passant_file
 
         return bitboards, side, castling, ep_file
+    
+FILES = "abcdefgh"
+
+def sq_to_alg(sq):
+    file = FILES[sq % 8]
+    rank = (sq // 8) + 1
+    return f"{file}{rank}"
+
+def decode_bitboards(bitboards):
+    names = [
+        "WP", "WN", "WB", "WR", "WQ", "WK",
+        "BP", "BN", "BB", "BR", "BQ", "BK"
+    ]
+    for i, bb in enumerate(bitboards):
+        bits = []
+        x = bb
+        j = 0
+        while x:
+            if x & 1:
+                bits.append(sq_to_alg(j))
+            x >>= 1
+            j += 1
+        print(f"{names[i]:>3} ({i:2}): {hex(bb)} -> {bits}")

@@ -9,6 +9,7 @@ from move import Move
 from ai import find_best_move
 from game import Game  # only for GUI
 from ai import find_best_move_cpp
+from board2 import decode_bitboards
 
 class MainPvAI:
     def __init__(self):
@@ -101,7 +102,11 @@ class MainPvAI:
                     self.board.side_to_move = 'black'
 
                     # Get AI move
-                    ai_move = find_best_move_cpp(self.board, depth=8)
+                    bbs, side, castling, ep = self.board.to_bitboards()
+                    print("=== PY->C++ bitboards (before search) ===")
+                    decode_bitboards(bbs)
+                    print("side:", side, "castling:", castling, "ep:", ep)
+                    ai_move = find_best_move_cpp(self.board, depth=5)
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move
