@@ -366,8 +366,9 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     for (int i = base; i < base + 6; ++i) own_pieces |= bitboards[i];
     uint64_t opp_pieces = all_pieces & ~own_pieces;
 
-    // Opponent king bitboard: index 11 if we are white (side==0), else 5
     uint64_t opp_king_bb = (side == 0) ? bitboards[11] : bitboards[5];
+
+    bool king_in_check = in_check(side);   // <<< FIX
 
     auto score_move = [&](int from_sq, int to_sq) -> int {
         int captured_type = -1, attacker_type = -1;
@@ -375,242 +376,135 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
             if (bitboards[i] & (1ULL<<to_sq)) captured_type = i;
             if (bitboards[i] & (1ULL<<from_sq)) attacker_type = i;
         }
-        return (captured_type != -1 && attacker_type != -1) ? mvv_lva_score(attacker_type, captured_type) : 0;
+        return (captured_type != -1 && attacker_type != -1)
+            ? mvv_lva_score(attacker_type, captured_type) : 0;
     };
 
-    // -----------------------------
-    // Sensitive squares (could uncover check)
-    // -----------------------------
-    int king_sq = -1;
-    uint64_t king_bb = king;
-    if (king_bb) {
+   int king_sq;
 #ifdef _MSC_VER
-        king_sq = _tzcnt_u64(king_bb);
+    _BitScanForward64((unsigned long*)&king_sq, king);
 #else
-        king_sq = __builtin_ctzll(king_bb);
+    king_sq = __builtin_ctzll(king);
 #endif
-    } else {
-        // Shouldn't happen: missing king; return empty list (or abort)
-        return legal;
-    }
 
     uint64_t sensitive = 0ULL;
+
     const int ORTH_DIRS[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
     const int DIAG_DIRS[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
-    auto add_ray_to_sensitive = [&](int dr,int dc){
+
+    auto add_ray = [&](int dr,int dc){
         int r = bit_to_row(king_sq), c = bit_to_col(king_sq);
-        r+=dr;c+=dc;
+        r+=dr; c+=dc;
         while(r>=0 && r<8 && c>=0 && c<8){
-            int sq = r*8 + c;
-            if(all_pieces & (1ULL<<sq)){
-                sensitive |= (1ULL<<sq);
-                break;
-            }
-            r+=dr;c+=dc;
+            int sq = r*8+c;
+            if(all_pieces & (1ULL<<sq)){ sensitive |= (1ULL<<sq); break; }
+            r+=dr; c+=dc;
         }
     };
-    for(auto &d: ORTH_DIRS) add_ray_to_sensitive(d[0],d[1]);
-    for(auto &d: DIAG_DIRS) add_ray_to_sensitive(d[0],d[1]);
+    for(auto &d:ORTH_DIRS) add_ray(d[0],d[1]);
+    for(auto &d:DIAG_DIRS) add_ray(d[0],d[1]);
 
-    // -----------------------------
-    // Pawn moves
-    // -----------------------------
+    auto try_move = [&](int from,int to){
+        if (!king_in_check && !(sensitive & (1ULL<<from))) {
+            legal.push_back({Move{from,to}, score_move(from,to)});
+        } else {
+            MoveInfo info = apply_move(Move{from,to});
+            if (!in_check(side^1))
+                legal.push_back({Move{from,to}, score_move(from,to)});
+            undo_move(Move{from,to}, info);
+        }
+    };
+
+    // Pawns
     int push_dir = side==0 ? 8 : -8;
     int start_rank = side==0 ? 1 : 6;
     uint64_t temp = pawns;
+
     while(temp){
         int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
 
-        // Single push
-        int target_sq = sq + push_dir;
-        if (target_sq >= 0 && target_sq < 64 && !(all_pieces & (1ULL<<target_sq))) {
-            bool needs_check = (sensitive & (1ULL<<sq)) || ((side==0 && r==6)||(side==1 && r==1));
-            if (!needs_check) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-            else {
-                MoveInfo info = apply_move(Move{sq,target_sq});
-                if (!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                undo_move(Move{sq,target_sq}, info);
-            }
-
-            // Double push
+        int fwd = sq + push_dir;
+        if(fwd>=0 && fwd<64 && !(all_pieces & (1ULL<<fwd))){
+            try_move(sq,fwd);
             if(r==start_rank){
-                int double_sq = sq + 2*push_dir;
-                if (double_sq >=0 && double_sq < 64 && !(all_pieces & (1ULL<<double_sq))) {
-                    if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,double_sq}, score_move(sq,double_sq)});
-                    else {
-                        MoveInfo info = apply_move(Move{sq,double_sq});
-                        if(!in_check(side^1)) legal.push_back({Move{sq,double_sq}, score_move(sq,double_sq)});
-                        undo_move(Move{sq,double_sq}, info);
-                    }
-                }
+                int dbl = sq + 2*push_dir;
+                if(!(all_pieces & (1ULL<<dbl)))
+                    try_move(sq,dbl);
             }
         }
 
-        // Captures (including en-passant)
         for(int dc=-1; dc<=1; dc+=2){
-            int cap_col = c+dc, cap_row = r + (side==0 ? 1 : -1);
-            if(cap_row>=0 && cap_row<8 && cap_col>=0 && cap_col<8){
-                int cap_sq = cap_row*8 + cap_col;
-                bool is_capture = (opp_pieces & (1ULL<<cap_sq)) != 0;
-                bool is_ep = (ep_file != -1 && cap_col == ep_file && cap_row == (side==0?5:2));
-                if (is_capture || is_ep) {
-                    // **Skip moves that capture the opponent king**
-                    if (opp_king_bb & (1ULL<<cap_sq)) {
-                        // skip (illegal/invalid)
-                    } else {
-                        MoveInfo info = apply_move(Move{sq,cap_sq});
-                        if(!in_check(side^1)) legal.push_back({Move{sq,cap_sq}, score_move(sq,cap_sq)});
-                        undo_move(Move{sq,cap_sq}, info);
-                    }
+            int tr=r+(side==0?1:-1), tc=c+dc;
+            if(tr>=0&&tr<8&&tc>=0&&tc<8){
+                int cap=tr*8+tc;
+                if((opp_pieces&(1ULL<<cap)) || (ep_file==tc && tr==(side==0?5:2))){
+                    if(!(opp_king_bb&(1ULL<<cap)))
+                        try_move(sq,cap);
                 }
             }
         }
     }
 
-    // -----------------------------
-    // Knight moves
-    // -----------------------------
-    const int KNIGHT_OFFSETS[8][2] = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
+    // Knights
+    const int KN[8][2]={{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
     temp = knights;
     while(temp){
-        int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
-        for(auto &off: KNIGHT_OFFSETS){
-            int tr = r+off[0], tc = c+off[1];
-            if(tr>=0 && tr<8 && tc>=0 && tc<8){
-                int target_sq = tr*8+tc;
-                // skip own pieces
-                if(own_pieces & (1ULL<<target_sq)) continue;
-                // skip capturing king
-                if(opp_king_bb & (1ULL<<target_sq)) continue;
-
-                if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                else {
-                    MoveInfo info = apply_move(Move{sq,target_sq});
-                    if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                    undo_move(Move{sq,target_sq}, info);
-                }
+        int sq=pop_lsb(temp), r=bit_to_row(sq), c=bit_to_col(sq);
+        for(auto&o:KN){
+            int tr=r+o[0], tc=c+o[1];
+            if(tr>=0&&tr<8&&tc>=0&&tc<8){
+                int to=tr*8+tc;
+                if(!(own_pieces&(1ULL<<to)) && !(opp_king_bb&(1ULL<<to)))
+                    try_move(sq,to);
             }
         }
     }
 
-    // -----------------------------
-    // King moves (always need check)
-    // -----------------------------
-    const int KING_OFFSETS[8][2] = {{-1,-1},{-1,0},{-1,1},{0,-1},{0,1},{1,-1},{1,0},{1,1}};
+    // King
+    const int KDIR[8][2]={{-1,-1},{-1,0},{-1,1},{0,-1},{0,1},{1,-1},{1,0},{1,1}};
     temp = king;
     while(temp){
-        int sq = pop_lsb(temp), r = bit_to_row(sq), c = bit_to_col(sq);
-        for(auto &off: KING_OFFSETS){
-            int tr = r+off[0], tc = c+off[1];
-            if(tr>=0 && tr<8 && tc>=0 && tc<8){
-                int target_sq = tr*8+tc;
-                if(!(own_pieces & (1ULL<<target_sq))) {
-                    // don't allow king to move onto opponent king (shouldn't occur but safe)
-                    if(opp_king_bb & (1ULL<<target_sq)) continue;
-
-                    MoveInfo info = apply_move(Move{sq,target_sq});
-                    if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                    undo_move(Move{sq,target_sq}, info);
+        int sq=pop_lsb(temp), r=bit_to_row(sq), c=bit_to_col(sq);
+        for(auto&o:KDIR){
+            int tr=r+o[0], tc=c+o[1];
+            if(tr>=0&&tr<8&&tc>=0&&tc<8){
+                int to=tr*8+tc;
+                if(!(own_pieces&(1ULL<<to)) && !(opp_king_bb&(1ULL<<to))){
+                    MoveInfo info=apply_move(Move{sq,to});
+                    if(!in_check(side^1)) legal.push_back({Move{sq,to},0});
+                    undo_move(Move{sq,to},info);
                 }
             }
         }
     }
 
-   // Castling moves (always apply + check) — SAFER: ensure king/rook exist before attempting
-if (!in_check(side)) {
-    int king_base_index = base + 5; // index of our king bitboard
-    // get the single king square we computed earlier (king_sq)
-    // Ensure king_sq is the canonical home square before offering castle moves:
-    if (side == 0) {
-        // white: king home should be e1 (sq 4) to castle
-        const int white_king_home = 4;
-        if ((bitboards[king_base_index] & (1ULL << white_king_home)) != 0) {
-            // kingside
-            if ((castling & 0b0001) &&
-                !(all_pieces & ((1ULL<<5) | (1ULL<<6)))) {
-                // ensure rook exists at h1
-                if (bitboards[base + 3] & (1ULL << 7)) {
-                    MoveInfo info = apply_move(Move{white_king_home, 6});
-                    if (!in_check(side^1)) legal.push_back({Move{white_king_home,6}, 0});
-                    undo_move(Move{white_king_home,6}, info);
-                }
-            }
-            // queenside
-            if ((castling & 0b0010) &&
-                !(all_pieces & ((1ULL<<1) | (1ULL<<2) | (1ULL<<3)))) {
-                // ensure rook exists at a1
-                if (bitboards[base + 3] & (1ULL << 0)) {
-                    MoveInfo info = apply_move(Move{white_king_home, 2});
-                    if (!in_check(side^1)) legal.push_back({Move{white_king_home,2}, 0});
-                    undo_move(Move{white_king_home,2}, info);
-                }
-            }
-        } // end if king at home
-    } else {
-        // black: king home should be e8 (sq 60)
-        const int black_king_home = 60;
-        if ((bitboards[king_base_index] & (1ULL << black_king_home)) != 0) {
-            // kingside
-            if ((castling & 0b0100) &&
-                !(all_pieces & ((1ULL<<61) | (1ULL<<62)))) {
-                // ensure rook exists at h8
-                if (bitboards[base + 3] & (1ULL << 63)) {
-                    MoveInfo info = apply_move(Move{black_king_home, 62});
-                    if (!in_check(side^1)) legal.push_back({Move{black_king_home,62}, 0});
-                    undo_move(Move{black_king_home,62}, info);
-                }
-            }
-            // queenside
-            if ((castling & 0b1000) &&
-                !(all_pieces & ((1ULL<<57) | (1ULL<<58) | (1ULL<<59)))) {
-                // ensure rook exists at a8
-                if (bitboards[base + 3] & (1ULL << 56)) {
-                    MoveInfo info = apply_move(Move{black_king_home, 58});
-                    if (!in_check(side^1)) legal.push_back({Move{black_king_home,58}, 0});
-                    undo_move(Move{black_king_home,58}, info);
-                }
-            }
-        } // end if king at home
-    }
-}
-
-
-    // -----------------------------
-    // Sliding pieces (bishops, rooks, queens)
-    // -----------------------------
-    auto generate_slides = [&](uint64_t bb,const int* dirs,int num_dirs){
+    // Sliding pieces
+    auto gen_slides = [&](uint64_t bb,const int*dirs){
         uint64_t t=bb;
         while(t){
-            int sq = pop_lsb(t), r=bit_to_row(sq), c=bit_to_col(sq);
-            for(int i=0;i<num_dirs;i++){
-                int dr=dirs[i*2], dc=dirs[i*2+1];
+            int sq=pop_lsb(t), r=bit_to_row(sq), c=bit_to_col(sq);
+            for(int i=0;i<8;i+=2){
+                int dr=dirs[i], dc=dirs[i+1];
                 int rr=r+dr, cc=c+dc;
-                while(rr>=0 && rr<8 && cc>=0 && cc<8){
-                    int target_sq = rr*8+cc;
-                    if(own_pieces & (1ULL<<target_sq)) break;
-                    // if target is opponent king skip
-                    if(opp_king_bb & (1ULL<<target_sq)) break;
-
-                    if(!(sensitive & (1ULL<<sq))) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                    else {
-                        MoveInfo info = apply_move(Move{sq,target_sq});
-                        if(!in_check(side^1)) legal.push_back({Move{sq,target_sq}, score_move(sq,target_sq)});
-                        undo_move(Move{sq,target_sq}, info);
-                    }
-                    if(opp_pieces & (1ULL<<target_sq)) break;
+                while(rr>=0&&rr<8&&cc>=0&&cc<8){
+                    int to=rr*8+cc;
+                    if(own_pieces&(1ULL<<to)) break;
+                    if(opp_king_bb&(1ULL<<to)) break;
+                    try_move(sq,to);
+                    if(opp_pieces&(1ULL<<to)) break;
                     rr+=dr; cc+=dc;
                 }
             }
         }
     };
 
-    const int DIAG_DIRS_SLIDES[8] = {-1,-1,-1,1,1,-1,1,1};
-    const int ORTH_DIRS_SLIDES[8] = {-1,0,1,0,0,-1,0,1};
+    const int DIAG[8]={-1,-1,-1,1,1,-1,1,1};
+    const int ORTH[8]={-1,0,1,0,0,-1,0,1};
 
-    generate_slides(bishops, DIAG_DIRS_SLIDES,4);
-    generate_slides(rooks, ORTH_DIRS_SLIDES,4);
-    generate_slides(queens,ORTH_DIRS_SLIDES,4);
-    generate_slides(queens,DIAG_DIRS_SLIDES,4);
+    gen_slides(bishops,DIAG);
+    gen_slides(rooks,ORTH);
+    gen_slides(queens,ORTH);
+    gen_slides(queens,DIAG);
 
     return legal;
 }
