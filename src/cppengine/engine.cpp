@@ -22,6 +22,101 @@
 // -----------------------------
 // Helpers
 // -----------------------------
+// -----------------------------
+// Piece-Square Tables (PSTs) for 12 pieces
+// White pieces: normal orientation
+// Black pieces: mirrored in evaluation
+// -----------------------------
+
+// White Pawns
+static constexpr int PST_PAWN[64] = {
+      0,  0,  0,  0,  0,  0,  0,  0,
+     50, 50, 50, 50, 50, 50, 50, 50,
+     10, 10, 20, 30, 30, 20, 10, 10,
+      5,  5, 15, 35, 35, 15,  5,  5,
+      0,  0, 10, 30, 30, 10,  0,  0,
+      5, -5,-10,  0,  0,-10, -5,  5,
+      5, 10, 10,-20,-20, 10, 10,  5,
+      0,  0,  0,  0,  0,  0,  0,  0
+};
+
+
+// White Knights
+static constexpr int PST_KNIGHT[64] = {
+    -50,-40,-30,-30,-30,-30,-40,-50,
+    -40,-20,  0,  0,  0,  0,-20,-40,
+    -30,  0, 10, 15, 15, 10,  0,-30,
+    -30,  5, 15, 20, 20, 15,  5,-30,
+    -30,  0, 15, 20, 20, 15,  0,-30,
+    -30,  5, 10, 15, 15, 10,  5,-30,
+    -40,-20,  0,  5,  5,  0,-20,-40,
+    -50,-40,-30,-30,-30,-30,-40,-50
+};
+
+// White Bishops
+static constexpr int PST_BISHOP[64] = {
+    -20,-10,-10,-10,-10,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5, 10, 10,  5,  0,-10,
+    -10,  5,  5, 10, 10,  5,  5,-10,
+    -10,  0, 10, 10, 10, 10,  0,-10,
+    -10, 10, 10, 10, 10, 10, 10,-10,
+    -10,  5,  0,  0,  0,  0,  5,-10,
+    -20,-10,-10,-10,-10,-10,-10,-20
+};
+
+// White Rooks
+static constexpr int PST_ROOK[64] = {
+     0,  0,  0,  0,  0,  0,  0,  0,
+     5, 10, 10, 10, 10, 10, 10,  5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+     0,  0,  0,  5,  5,  0,  0,  0
+};
+
+// White Queen
+static constexpr int PST_QUEEN[64] = {
+    -20,-10,-10, -5, -5,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5,  5,  5,  5,  0,-10,
+     -5,  0,  5,  5,  5,  5,  0, -5,
+      0,  0,  5,  5,  5,  5,  0, -5,
+    -10,  5,  5,  5,  5,  5,  0,-10,
+    -10,  0,  5,  0,  0,  0,  0,-10,
+    -20,-10,-10, -5, -5,-10,-10,-20
+};
+
+// White King (middle game)
+static constexpr int PST_KING[64] = {
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -20,-30,-30,-40,-40,-30,-30,-20,
+    -10,-20,-20,-20,-20,-20,-20,-10,
+     20, 20,  0,  0,  0,  0, 20, 20,
+     20, 30, 10,  0,  0, 10, 30, 20
+};
+
+// PST_TABLES for all 12 pieces
+static const int* PST_TABLES[12] = {
+    PST_PAWN,    // White Pawn
+    PST_KNIGHT,  // White Knight
+    PST_BISHOP,  // White Bishop
+    PST_ROOK,    // White Rook
+    PST_QUEEN,   // White Queen
+    PST_KING,    // White King
+    PST_PAWN,    // Black Pawn
+    PST_KNIGHT,  // Black Knight
+    PST_BISHOP,  // Black Bishop
+    PST_ROOK,    // Black Rook
+    PST_QUEEN,   // Black Queen
+    PST_KING     // Black King
+};
+
 
 
 // helper - small popcount (portable)
@@ -514,22 +609,36 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
 // Evaluate board
 // -----------------------------
 int Board::evaluate() {
-    const int piece_values[12] = {100, 320, 330, 500, 900, 10000,
-                                  100, 320, 330, 500, 900, 10000};
     int score = 0;
 
-    for (int i = 0; i < 12; ++i) {
-        int bb_count = 0;
-#ifdef _MSC_VER
-        bb_count = static_cast<int>(__popcnt64(bitboards[i]));
-#else
-        bb_count = __builtin_popcountll(bitboards[i]);
-#endif
-        score += bb_count * piece_values[i] * ((i < 6) ? 1 : -1);
+    for (int piece = 0; piece < 12; ++piece) {
+        uint64_t bb = bitboards[piece];
+        while (bb) {
+            int sq = pop_lsb(bb);
+            int sq_index;
+
+            // Flip the board for black pieces so PSTs are mirrored
+            if (piece < 6) {
+                sq_index = sq;         // white piece
+            } else {
+                sq_index = 63 - sq;    // black piece
+            }
+
+            int piece_value = piece_values[piece];
+            int pst_value = PST_TABLES[piece][sq_index];
+
+            // Add for white pieces, subtract for black
+            if (piece < 6)
+                score += piece_value + pst_value;
+            else
+                score -= piece_value + pst_value;
+        }
     }
 
+    // If it's black's turn, invert the score so positive is good for side to move
     return side == 0 ? score : -score;
 }
+
 
 // -----------------------------
 // Quiescence search with delta pruning

@@ -106,7 +106,7 @@ class MainPvAI:
                     print("=== PY->C++ bitboards (before search) ===")
                     decode_bitboards(bbs)
                     print("side:", side, "castling:", castling, "ep:", ep)
-                    ai_move = find_best_move_cpp(self.board, depth=7)
+                    ai_move = find_best_move_cpp(self.board, depth=5)
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move
