@@ -66,6 +66,77 @@ class Board:
         # store king positions for quick lookup
         self.white_king_pos = self.find_king_square('white')
         self.black_king_pos = self.find_king_square('black')
+    
+    def generate_legal_moves(self):
+        moves = []
+        color = self.side_to_move
+        for r in range(8):
+            for c in range(8):
+                p = self.squares[r][c].piece
+                if p and p.color == color:
+                    moves.extend(self.ai_calc_moves(r, c, legal_only=True))
+        return moves
+
+    def to_fen(self):
+        fen_rows = []
+
+        for r in range(8):
+            empty = 0
+            row_str = ""
+            for c in range(8):
+                p = self.squares[r][c].piece
+                if p is None:
+                    empty += 1
+                else:
+                    if empty > 0:
+                        row_str += str(empty)
+                        empty = 0
+
+                    # piece letter
+                    letter_map = {
+                        "pawn": "p",
+                        "knight": "n",
+                        "bishop": "b",
+                        "Rook": "r",
+                        "Queen": "q",
+                        "king": "k"
+                    }
+                    ch = letter_map[p.name]
+                    if p.color == "white":
+                        ch = ch.upper()
+                    row_str += ch
+
+            if empty > 0:
+                row_str += str(empty)
+
+            fen_rows.append(row_str)
+
+        board_part = "/".join(fen_rows)
+
+        # side to move
+        side = "w" if self.side_to_move == "white" else "b"
+
+        # castling rights
+        castling = ""
+        if self.castling_rights["white"]["K"]: castling += "K"
+        if self.castling_rights["white"]["Q"]: castling += "Q"
+        if self.castling_rights["black"]["K"]: castling += "k"
+        if self.castling_rights["black"]["Q"]: castling += "q"
+        if castling == "":
+            castling = "-"
+
+        # en-passant
+        if self.en_passant_file is None:
+            ep = "-"
+        else:
+            file_char = chr(ord('a') + self.en_passant_file)
+            rank = "6" if self.side_to_move == "white" else "3"
+            ep = file_char + rank
+
+        # halfmove & fullmove (not important for eval)
+        return f"{board_part} {side} {castling} {ep} 0 1"
+
+
         
 
     
@@ -1032,3 +1103,4 @@ def decode_bitboards(bitboards):
             x >>= 1
             j += 1
         print(f"{names[i]:>3} ({i:2}): {hex(bb)} -> {bits}")
+
