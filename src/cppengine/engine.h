@@ -8,6 +8,7 @@ struct Move {
     int to_sq;   // 0..63
 };
 
+
 class Board {
 public:
     std::array<uint64_t,12> bitboards;
@@ -16,6 +17,11 @@ public:
     int ep_file;    // -1 if none
     bool is_square_attacked(int sq, int by_side) const;
     bool in_check(int side) const;
+    float Board::evaluate_onnx() const;
+    int evaluate_nn() const; 
+    Move search_nn(int depth);
+
+
 
 
     void from_python(const std::array<uint64_t,12>& bb, int s, int cast, int ep);
@@ -43,4 +49,5 @@ public:
     Move search_iterative(int max_depth);
 
     std::vector<std::pair<Move,int>> generate_moves_scored();
+    
 };

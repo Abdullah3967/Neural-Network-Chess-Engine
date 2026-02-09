@@ -13,6 +13,10 @@
 #include <stdexcept>
 #include <cstdint>
 #include <array>
+#include <onnxruntime_cxx_api.h>
+#include <array>
+#include <vector>
+#include <memory>  
 
 
 #ifdef _MSC_VER
@@ -23,6 +27,36 @@
 // Helpers
 // -----------------------------
 // -----------------------------
+
+// -----------------------------
+// Lazy ONNX runtime accessors
+// -----------------------------
+static Ort::Env& get_env() {
+    static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "ChessNN");
+    return env;
+}
+
+static Ort::Session& get_session() {
+    static std::unique_ptr<Ort::Session> session;
+
+    if (!session) {
+        Ort::SessionOptions session_options;
+        session_options.SetIntraOpNumThreads(1);
+        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+
+        session = std::make_unique<Ort::Session>(
+            get_env(),
+            L"C:\\Users\\Moham\\Downloads\\Chess AI\\src\\cppengine\\eval.onnx",
+            session_options
+        );
+    }
+
+    return *session;
+}
+
+
+
+
 // Piece-Square Tables (PSTs) for 12 pieces
 // White pieces: normal orientation
 // Black pieces: mirrored in evaluation
@@ -772,3 +806,137 @@ Move Board::search_iterative(int max_depth) {
 
     return bestMove;
 }
+float Board::evaluate_onnx() const {
+    auto& session = get_session();
+
+    // Board tensor: 12*64 = 768 floats
+    std::vector<float> board_tensor(12 * 64, 0.0f);
+    for (int piece = 0; piece < 12; ++piece) {
+        uint64_t bb = bitboards[piece];
+        for (int sq = 0; sq < 64; ++sq) {
+            board_tensor[piece * 64 + sq] = (bb & (1ULL << sq)) ? 1.0f : 0.0f;
+        }
+    }
+
+    // Side-to-move tensor: 1 float
+    float stm_tensor_val = (side == 0) ? 1.0f : 0.0f;
+
+    // Ort::Value tensors
+    Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+
+    std::array<int64_t, 2> board_shape{1, 768};
+    Ort::Value board_tensor_ort = Ort::Value::CreateTensor<float>(
+        memory_info,
+        board_tensor.data(),
+        board_tensor.size(),
+        board_shape.data(),
+        board_shape.size()
+    );
+
+    std::array<int64_t, 2> stm_shape{1, 1};
+    Ort::Value stm_tensor_ort = Ort::Value::CreateTensor<float>(
+        memory_info,
+        &stm_tensor_val,
+        1,
+        stm_shape.data(),
+        stm_shape.size()
+    );
+
+    // Move Ort::Values into vector to avoid copying
+    std::vector<Ort::Value> input_tensors;
+    input_tensors.push_back(std::move(board_tensor_ort));
+    input_tensors.push_back(std::move(stm_tensor_ort));
+
+    const char* input_names[]  = {"board", "stm"};
+    const char* output_names[] = {"eval"};
+
+    auto output_tensors = session.Run(
+        Ort::RunOptions{nullptr},
+        input_names,
+        input_tensors.data(),
+        input_tensors.size(),
+        output_names,
+        1
+    );
+
+    float* out_ptr = output_tensors.front().GetTensorMutableData<float>();
+    return *out_ptr;
+}
+
+
+
+int Board::evaluate_nn() const {
+    // Call the ONNX evaluation and convert to int for search
+    return static_cast<int>(evaluate_onnx());
+}
+int quiescence_nn(Board &board, int alpha, int beta) {
+    int stand_pat = board.evaluate_nn(); // use NN instead of PST
+
+    constexpr int DELTA_MARGIN = 100; // keep delta pruning
+    if (stand_pat + DELTA_MARGIN < alpha) return alpha;
+    if (stand_pat >= beta) return beta;
+    if (alpha < stand_pat) alpha = stand_pat;
+
+    auto moves_scored = board.generate_moves_scored();
+    for (auto &m_pair : moves_scored) {
+        Move &m = m_pair.first;
+        Board::MoveInfo info = board.apply_move(m);
+
+        bool is_capture_or_promo = info.captured_piece_type != -1 || info.promotion != -1;
+        if (is_capture_or_promo) {
+            int score = -quiescence_nn(board, -beta, -alpha);
+            board.undo_move(m, info);
+            if (score >= beta) return beta;
+            if (score > alpha) alpha = score;
+        } else {
+            board.undo_move(m, info);
+        }
+    }
+
+    return alpha;
+}
+
+int negamax_nn(Board &board, int depth, int alpha, int beta) {
+    if (depth == 0)
+        return quiescence_nn(board, alpha, beta);
+
+    int maxEval = -1000000;
+    auto moves_scored = board.generate_moves_scored();
+    std::sort(moves_scored.begin(), moves_scored.end(),
+              [](const std::pair<Move,int> &a, const std::pair<Move,int> &b) {
+                  return a.second > b.second;
+              });
+
+    for (auto &m_pair : moves_scored) {
+        Move &m = m_pair.first;
+        Board::MoveInfo info = board.apply_move(m);
+        int eval = -negamax_nn(board, depth - 1, -beta, -alpha);
+        board.undo_move(m, info);
+
+        if (eval > maxEval) maxEval = eval;
+        if (eval > alpha) alpha = eval;
+        if (alpha >= beta) break;
+    }
+    return maxEval;
+}
+Move Board::search_nn(int depth) {
+    auto moves = generate_moves_scored();
+    if (moves.empty()) return Move{0,0};
+
+    Move bestMove = moves[0].first;
+    int bestScore = -1000000;
+
+    for (auto &m : moves) {
+        Board::MoveInfo info = apply_move(m.first);
+        int score = -negamax_nn(*this, depth - 1, -1000000, 1000000);
+        undo_move(m.first, info);
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestMove = m.first;
+        }
+    }
+
+    return bestMove;
+}
+

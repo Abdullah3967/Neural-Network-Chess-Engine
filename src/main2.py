@@ -11,6 +11,16 @@ from game import Game  # only for GUI
 from ai import find_best_move_cpp
 from board2 import decode_bitboards
 from nn_ai import find_best_move
+import os
+import sys
+
+# Ensure the folder with onnxruntime.dll is in PATH before importing cpp_engine
+dll_path = r"C:\Users\Moham\Downloads\Chess AI\src\cppengine"
+os.environ['PATH'] = dll_path + os.pathsep + os.environ['PATH']
+
+import cpp_engine  # now should load properly
+from ai import find_best_move_cpp_nn
+
 
 class MainPvAI:
     def __init__(self):
@@ -102,13 +112,19 @@ class MainPvAI:
                     # 🔹 Ensure board side matches AI turn
                     self.board.side_to_move = 'black'
 
-                    # Get AI move
+                    # Get AI move c++
                     # bbs, side, castling, ep = self.board.to_bitboards()
                     # print("=== PY->C++ bitboards (before search) ===")
                     # decode_bitboards(bbs)
                     # print("side:", side, "castling:", castling, "ep:", ep)
                     # ai_move = find_best_move_cpp(self.board, depth=5)
-                    ai_move = find_best_move(self.board, 'black', depth=3)
+
+                    # #nn python
+
+                    # ai_move = find_best_move(self.board, 'black', depth=3)
+
+                    #nn c++
+                    ai_move = find_best_move_cpp_nn(self.board,depth=5)
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move

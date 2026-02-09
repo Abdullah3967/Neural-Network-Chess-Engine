@@ -151,13 +151,23 @@ def save_model(model, keep_backups=2):
     dummy_stm = torch.tensor([[1.0]])
     model.eval()
     torch.onnx.export(
-        model,
-        (dummy_x, dummy_stm),
-        ONNX_LATEST,
-        input_names=["board", "stm"],
-        output_names=["eval"],
-        opset_version=16,
-    )
+    model,
+    (dummy_x, dummy_stm),
+    r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\eval.onnx",
+    input_names=["board", "stm"],
+    output_names=["eval"],
+    opset_version=16,
+    dynamic_axes={
+        "board": {0: "batch"},
+        "stm": {0: "batch"},
+        "eval": {0: "batch"},
+    },
+    do_constant_folding=True,   # 🔹 Important: fold constants into the model
+    export_params=True,          # 🔹 Embed all weights in the ONNX file
+    keep_initializers_as_inputs=True
+)
+
+    
     model.train()
     print("✅ Saved model + ONNX")
 
