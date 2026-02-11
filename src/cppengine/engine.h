@@ -20,11 +20,16 @@ public:
     float Board::evaluate_onnx() const;
     int evaluate_nn() const; 
     Move search_nn(int depth);
+    uint64_t perft(int depth);
+    void perft_divide(int depth);
+    void set_startpos();
+
 
 
 
 
     void from_python(const std::array<uint64_t,12>& bb, int s, int cast, int ep);
+   
 
     struct MoveInfo {
         uint64_t captured_piece_bb = 0;
@@ -49,5 +54,7 @@ public:
     Move search_iterative(int max_depth);
 
     std::vector<std::pair<Move,int>> generate_moves_scored();
+    
+
     
 };

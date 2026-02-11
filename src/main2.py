@@ -124,7 +124,7 @@ class MainPvAI:
                     # ai_move = find_best_move(self.board, 'black', depth=3)
 
                     #nn c++
-                    ai_move = find_best_move_cpp_nn(self.board,depth=6)
+                    ai_move = find_best_move_cpp_nn(self.board,depth=5)
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move

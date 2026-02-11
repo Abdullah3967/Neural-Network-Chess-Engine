@@ -281,28 +281,34 @@ Board::MoveInfo Board::apply_move(const Move& m) {
         }
     }
 
-    // 6) Castling rook move only
-    int file_diff = (m.to_sq % 8) - (m.from_sq % 8);
-    if ((orig_moving % 6 == 5) && std::abs(file_diff) == 2) {
-        info.castling = true;
+   // 6) Castling (king move only)
+int file_diff = (m.to_sq % 8) - (m.from_sq % 8);
+bool king_side_castle = (orig_moving % 6 == 5 && file_diff == 2);
+bool queen_side_castle = (orig_moving % 6 == 5 && file_diff == -2);
 
-        if ((m.to_sq % 8) == 6) {
-            info.rook_from = m.from_sq + 3;
-            info.rook_to   = m.from_sq + 1;
-        } else {
-            info.rook_from = m.from_sq - 4;
-            info.rook_to   = m.from_sq - 1;
-        }
+if (king_side_castle || queen_side_castle) {
+    int rook_index = (orig_moving < 6 ? 3 : 9); // white=3, black=9
+    int rook_from, rook_to;
 
-        int rook_index = ((orig_moving < 6) ? 0 : 6) + 3;
-        if (!(bitboards[rook_index] & (1ULL << info.rook_from))) {
-            std::cerr << "apply_move: castling rook missing\n";
-            std::abort();
-        }
-
-        bitboards[rook_index] &= ~(1ULL << info.rook_from);
-        bitboards[rook_index] |=  (1ULL << info.rook_to);
+    if (king_side_castle) {
+        rook_from = m.from_sq + 3;
+        rook_to   = m.from_sq + 1;
+    } else {
+        rook_from = m.from_sq - 4;
+        rook_to   = m.from_sq - 1;
     }
+
+    // Move rook only if it exists
+    if (bitboards[rook_index] & (1ULL << rook_from)) {
+        bitboards[rook_index] &= ~(1ULL << rook_from);
+        bitboards[rook_index] |=  (1ULL << rook_to);
+    }
+    
+    info.castling = true;
+    info.rook_from = rook_from;
+    info.rook_to   = rook_to;
+}
+
 
     // 7) Place piece
     bitboards[final_piece_index] |= (1ULL << m.to_sq);
@@ -589,23 +595,101 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
         }
     }
 
-    // King
-    const int KDIR[8][2]={{-1,-1},{-1,0},{-1,1},{0,-1},{0,1},{1,-1},{1,0},{1,1}};
-    temp = king;
-    while(temp){
-        int sq=pop_lsb(temp), r=bit_to_row(sq), c=bit_to_col(sq);
-        for(auto&o:KDIR){
-            int tr=r+o[0], tc=c+o[1];
-            if(tr>=0&&tr<8&&tc>=0&&tc<8){
-                int to=tr*8+tc;
-                if(!(own_pieces&(1ULL<<to)) && !(opp_king_bb&(1ULL<<to))){
-                    MoveInfo info=apply_move(Move{sq,to});
-                    if(!in_check(side^1)) legal.push_back({Move{sq,to},0});
-                    undo_move(Move{sq,to},info);
-                }
+   
+// King normal moves
+// =============================
+const int KDIR[8][2] = {
+    {-1,-1},{-1,0},{-1,1},
+    {0,-1},        {0,1},
+    {1,-1},{1,0},{1,1}
+};
+
+temp = king;
+
+while (temp) {
+    int sq = pop_lsb(temp);
+    int r = bit_to_row(sq);
+    int c = bit_to_col(sq);
+
+    for (auto &o : KDIR) {
+        int tr = r + o[0];
+        int tc = c + o[1];
+
+        if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+            int to = tr * 8 + tc;
+
+            // Can't capture own piece or move next to enemy king
+            if (!(own_pieces & (1ULL << to)) && !(opp_king_bb & (1ULL << to))) {
+                MoveInfo info = apply_move(Move{sq, to});
+
+                if (!in_check(side ^ 1))
+                    legal.push_back({Move{sq, to}, 0});
+
+                undo_move(Move{sq, to}, info);
             }
         }
     }
+}
+
+// =============================
+// Castling 
+// =============================
+if (!king_in_check) {
+
+    // Get actual king square
+    int ksq;
+
+#ifdef _MSC_VER
+    _BitScanForward64((unsigned long*)&ksq, king);
+#else
+    ksq = __builtin_ctzll(king);
+#endif
+
+
+    // ---------- WHITE ----------
+    if (side == 0 && ksq == 4) {
+
+        // King side: e1 → g1
+        if ((castling & 1) &&
+            !(all_pieces & ((1ULL << 5) | (1ULL << 6))) &&
+            !is_square_attacked(5, 1) &&
+            !is_square_attacked(6, 1))
+        {
+            legal.push_back({Move{4, 6}, 50}); // small bonus helps search
+        }
+
+        // Queen side: e1 → c1
+        if ((castling & 2) &&
+            !(all_pieces & ((1ULL << 1) | (1ULL << 2) | (1ULL << 3))) &&
+            !is_square_attacked(3, 1) &&
+            !is_square_attacked(2, 1))
+        {
+            legal.push_back({Move{4, 2}, 50});
+        }
+    }
+
+    // ---------- BLACK ----------
+    if (side == 1 && ksq == 60) {
+
+        // King side: e8 → g8
+        if ((castling & 4) &&
+            !(all_pieces & ((1ULL << 61) | (1ULL << 62))) &&
+            !is_square_attacked(61, 0) &&
+            !is_square_attacked(62, 0))
+        {
+            legal.push_back({Move{60, 62}, 50});
+        }
+
+        // Queen side: e8 → c8
+        if ((castling & 8) &&
+            !(all_pieces & ((1ULL << 57) | (1ULL << 58) | (1ULL << 59))) &&
+            !is_square_attacked(59, 0) &&
+            !is_square_attacked(58, 0))
+        {
+            legal.push_back({Move{60, 58}, 50});
+        }
+    }
+}
 
     // Sliding pieces
     auto gen_slides = [&](uint64_t bb,const int*dirs){
@@ -867,7 +951,7 @@ float Board::evaluate_onnx() const {
 
 int Board::evaluate_nn() const {
     // Call the ONNX evaluation and convert to int for search
-    return static_cast<int>(evaluate_onnx());
+    return static_cast<int>(evaluate_onnx() * 1000.0f);
 }
 int quiescence_nn(Board &board, int alpha, int beta) {
     int stand_pat = board.evaluate_nn(); // use NN instead of PST
@@ -939,4 +1023,69 @@ Move Board::search_nn(int depth) {
 
     return bestMove;
 }
+// ===============================
+// PERFT
+// ===============================
+
+uint64_t Board::perft(int depth) {
+    if (depth == 0)
+        return 1;
+
+    uint64_t nodes = 0;
+
+    auto moves = generate_moves_scored();
+
+    for (auto &m_pair : moves) {
+        Move m = m_pair.first;
+
+        MoveInfo info = apply_move(m);
+        nodes += perft(depth - 1);
+        undo_move(m, info);
+    }
+
+    return nodes;
+}
+void Board::perft_divide(int depth) {
+    auto moves = generate_moves_scored();
+
+    uint64_t total = 0;
+
+    for (auto &m_pair : moves) {
+        Move m = m_pair.first;
+
+        MoveInfo info = apply_move(m);
+        uint64_t nodes = perft(depth - 1);
+        undo_move(m, info);
+
+        std::cout << "move " << m.from_sq << " -> " << m.to_sq
+                  << " : " << nodes << "\n";
+
+        total += nodes;
+    }
+
+    std::cout << "TOTAL NODES: " << total << "\n";
+}
+void Board::set_startpos() {
+    bitboards = {
+        0x000000000000FF00ULL, // white pawns
+        0x0000000000000042ULL, // knights
+        0x0000000000000024ULL, // bishops
+        0x0000000000000081ULL, // rooks
+        0x0000000000000008ULL, // queen
+        0x0000000000000010ULL, // king
+
+        0x00FF000000000000ULL, // black pawns
+        0x4200000000000000ULL,
+        0x2400000000000000ULL,
+        0x8100000000000000ULL,
+        0x0800000000000000ULL,
+        0x1000000000000000ULL
+    };
+
+    side = 0;        // white to move
+    castling = 0b1111; // KQkq
+    ep_file = -1;
+}
+
+
 
