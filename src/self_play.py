@@ -13,7 +13,8 @@ import cpp_engine  # now should load properly
 
 
 
-SHARD_DIR = "shards"
+SRC_FOLDER = os.path.dirname(os.path.abspath(__file__))
+SHARD_DIR = os.path.join(SRC_FOLDER, "selfplayshards")
 os.makedirs(SHARD_DIR, exist_ok=True)
 
 
@@ -96,7 +97,7 @@ def save_shard_from_games(games, shard_name=None):
 
             X_list.append(x)
             STM_list.append([stm])
-            Y_list.append([target * 1000.0])
+            Y_list.append([target])
 
     if len(X_list) == 0:
         print("No positions generated. Aborting shard save.")
