@@ -20,6 +20,8 @@ os.environ['PATH'] = dll_path + os.pathsep + os.environ['PATH']
 
 import cpp_engine  # now should load properly
 from ai import find_best_move_cpp_nn
+# At the top of your main GUI file, after importing cpp_engine
+cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Titans.bin")
 
 
 class MainPvAI:

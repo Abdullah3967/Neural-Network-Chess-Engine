@@ -17,6 +17,8 @@
 #include <array>
 #include <vector>
 #include <memory>  
+#include "polyglot_keys.h"
+#include <fstream>
 
 
 #ifdef _MSC_VER
@@ -53,7 +55,77 @@ static Ort::Session& get_session() {
 
     return *session;
 }
+std::vector<PolyBookEntry> poly_book;
 
+uint64_t byteswap64(uint64_t x) {
+    return ((x & 0x00000000000000FFULL) << 56) |
+           ((x & 0x000000000000FF00ULL) << 40) |
+           ((x & 0x0000000000FF0000ULL) << 24) |
+           ((x & 0x00000000FF000000ULL) <<  8) |
+           ((x & 0x000000FF00000000ULL) >>  8) |
+           ((x & 0x0000FF0000000000ULL) >> 24) |
+           ((x & 0x00FF000000000000ULL) >> 40) |
+           ((x & 0xFF00000000000000ULL) >> 56);
+}
+
+uint16_t byteswap16(uint16_t x) { return (x >> 8) | (x << 8); }
+
+std::vector<PolyBookEntry> load_polyglot_book(const std::string& path) {
+    std::vector<PolyBookEntry> book;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) { std::cout << "Failed to open book: " << path << "\n"; return book; }
+    PolyBookEntry entry;
+    while (file.read(reinterpret_cast<char*>(&entry), sizeof(entry))) {
+        entry.key    = byteswap64(entry.key);
+        entry.move   = byteswap16(entry.move);
+        entry.weight = byteswap16(entry.weight);
+        book.push_back(entry);
+    }
+    std::sort(book.begin(), book.end(),
+              [](const PolyBookEntry& a, const PolyBookEntry& b){ return a.key < b.key; });
+    return book;
+}
+
+std::pair<size_t,size_t> find_key_range(const std::vector<PolyBookEntry>& book, uint64_t key) {
+    size_t left = 0, right = book.size();
+    while (left < right) {
+        size_t mid = (left + right) / 2;
+        if (book[mid].key < key) left = mid + 1; else right = mid;
+    }
+    size_t start = left;
+    while (left < book.size() && book[left].key == key) left++;
+    return { start, left };
+}
+uint64_t compute_polyglot_key(
+    const std::array<uint64_t,12>& bitboards,
+    int side, int castling, int ep_file)
+{
+    uint64_t key = 0ULL;
+    for (int engine_piece = 0; engine_piece < 12; ++engine_piece) {
+        uint64_t bb = bitboards[engine_piece];
+        while (bb) {
+#ifdef _MSC_VER
+            unsigned long sq; _BitScanForward64(&sq, bb);
+#else
+            int sq = __builtin_ctzll(bb);
+#endif
+            bb &= bb - 1;
+            int color_bit  = (engine_piece < 6) ? 1 : 0;  // white=1, black=0
+            int rank       = sq / 8;
+            int file       = sq % 8;
+            int poly_sq    = rank * 8 + file;
+            int poly_piece = (engine_piece % 6) * 2 + color_bit;
+            key ^= Random64[poly_piece * 64 + poly_sq];
+        }
+    }
+    if (castling & 1) key ^= Random64[768];
+    if (castling & 2) key ^= Random64[769];
+    if (castling & 4) key ^= Random64[770];
+    if (castling & 8) key ^= Random64[771];
+    if (ep_file >= 0 && ep_file <= 7) key ^= Random64[772 + ep_file];
+    if (side == 0) key ^= Random64[780];
+    return key;
+}
 
 
 
@@ -1004,6 +1076,28 @@ int negamax_nn(Board &board, int depth, int alpha, int beta) {
     return maxEval;
 }
 Move Board::search_nn(int depth) {
+     // Check opening book first
+    if (!poly_book.empty()) {
+        uint64_t key = compute_polyglot_key(bitboards, side, castling, ep_file);
+        auto range = find_key_range(poly_book, key);
+        if (range.first != range.second) {
+            // Pick highest weight move
+            auto best = poly_book[range.first];
+            for (size_t i = range.first + 1; i < range.second; ++i)
+                if (poly_book[i].weight > best.weight)
+                    best = poly_book[i];
+
+            int to   = (best.move >> 0) & 0x3F;
+            int from = (best.move >> 6) & 0x3F;
+
+            // Convert polyglot square to engine square
+            // Polyglot: rank0=a1, rank7=a8 — same as your engine
+            Move m;
+            m.from_sq = from;
+            m.to_sq   = to;
+            return m;
+        }
+    }
     auto moves = generate_moves_scored();
     if (moves.empty()) return Move{0,0};
 

@@ -4,6 +4,7 @@ from square import Square
 from piece import *
 from move import Move
 import random
+import numpy as np
 # --------------------------
 # Zobrist hashing constants
 # --------------------------
@@ -66,6 +67,29 @@ class Board:
         # store king positions for quick lookup
         self.white_king_pos = self.find_king_square('white')
         self.black_king_pos = self.find_king_square('black')
+    
+    def apply_move_coords(self, init_r, init_c, fin_r, fin_c):
+        """
+        Helper for self-play:
+        Applies a move using board coordinates returned by C++.
+        """
+
+        initial_sq = self.squares[init_r][init_c]
+        final_sq   = self.squares[fin_r][fin_c]
+
+        piece = initial_sq.piece
+        if piece is None:
+            raise ValueError(f"No piece at {init_r},{init_c}")
+
+        move_obj = Move(initial_sq, final_sq)
+
+        # Apply engine-style move
+        self.apply_move(piece, move_obj)
+
+        # 🔥 Flip side to move (CRITICAL)
+        self.side_to_move = 'black' if self.side_to_move == 'white' else 'white'
+
+
     
     def generate_legal_moves(self):
         moves = []
@@ -1081,9 +1105,29 @@ class Board:
 
         return bitboards, side, castling, ep_file
     
-FILES = "abcdefgh"
+
+
+    def bitboards_to_768(bitboards):
+        """
+        bitboards: iterable of 12 uint64 values (python int or numpy uint64)
+        returns: numpy.float32 array shape (768,)
+        mapping: piece_idx*64 + sq (sq 0..63, a1=0 if you use same ordering)
+        """
+        x = np.zeros(12 * 64, dtype=np.float32)
+        for piece_idx, bb in enumerate(bitboards):
+            # bb may be python int
+            b = int(bb)
+            while b:
+                lsb = b & -b
+                sq = (lsb.bit_length() - 1)  # 0..63
+                x[piece_idx * 64 + sq] = 1.0
+                b &= b - 1
+        return x
+    
+
 
 def sq_to_alg(sq):
+    FILES = "abcdefgh"
     file = FILES[sq % 8]
     rank = (sq // 8) + 1
     return f"{file}{rank}"

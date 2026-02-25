@@ -2,6 +2,8 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include "engine.h"
+#include <iostream>
+
 
 namespace py = pybind11;
 
@@ -25,12 +27,12 @@ PYBIND11_MODULE(cpp_engine, m) {
              py::arg("bitboards"), py::arg("side"), py::arg("castling"), py::arg("ep_file"))
 
         .def("search", [](Board &b, int depth) {
-            Move m = b.search(depth); // still returns Move
+            Move m = b.search(depth);
             auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
             auto [to_row, to_col]     = sq_to_rowcol(m.to_sq);
 
-            from_row = 7 - from_row; // flip vertically
-            to_row   = 7 - to_row;   // flip vertically
+            from_row = 7 - from_row;
+            to_row   = 7 - to_row;
 
             return py::make_tuple(from_row, from_col, to_row, to_col);
         }, py::arg("depth"))
@@ -46,7 +48,6 @@ PYBIND11_MODULE(cpp_engine, m) {
             return py::make_tuple(from_row, from_col, to_row, to_col);
         }, py::arg("max_depth"))
 
-        // NN/ONNX search
         .def("search_nn", [](Board &b, int depth) {
             Move m = b.search_nn(depth);
             auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
@@ -57,7 +58,15 @@ PYBIND11_MODULE(cpp_engine, m) {
 
             return py::make_tuple(from_row, from_col, to_row, to_col);
         }, py::arg("depth"));
+
+    
+    m.def("init_book", [](const std::string& path) {
+        poly_book = load_polyglot_book(path);
+        std::cout << "Book loaded: " << poly_book.size() << " entries\n";
+        return (int)poly_book.size();
+    }, py::arg("path"));
 }
+
 
 
 
