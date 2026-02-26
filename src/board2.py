@@ -244,7 +244,6 @@ class Board:
         """Promote pawn to Queen if it reached last rank (used by GUI move)."""
         if isinstance(piece, Pawn) and (final.row == 0 or final.row == 7):
             self.squares[final.row][final.col].piece = Queen(piece.color)
-
     def move(self, piece, move, testing=False):
         """
         Non-search move used by GUI/human play. This performs captures, en-passant,
@@ -262,35 +261,36 @@ class Board:
         if isinstance(piece, Pawn):
             difference = final.col - initial.col
             if difference != 0 and en_passant_empty:
-                # capture pawn behind
                 self.squares[initial.row][initial.col + difference].piece = None
                 self.squares[final.row][final.col].piece = piece
             else:
-                # normal promotion (keep same API as original board)
                 self.check_promotion(piece, final)
 
-        # King: castling (move rook accordingly)
+        # King: castling rook move + clear all castling rights for that color
         if isinstance(piece, King):
             if self.castling(initial, final) and not testing:
                 diff = final.col - initial.col
-                # choose rook side
-                if diff < 0:
-                    # queenside: rook at col 0 -> to col 3, king to col 2
-                    rook_col = 0
-                    rook_dest_col = 3
-                else:
-                    # kingside: rook at col 7 -> to col 5, king to col 6
-                    rook_col = 7
-                    rook_dest_col = 5
+                rook_col      = 0 if diff < 0 else 7
+                rook_dest_col = 3 if diff < 0 else 5
                 rook = self.squares[initial.row][rook_col].piece
                 if isinstance(rook, Rook):
-                    # move rook
                     self.squares[initial.row][rook_col].piece = None
                     self.squares[initial.row][rook_dest_col].piece = rook
                     rook.moved = True
+            # Always clear castling rights when king moves
+            self.castling_rights[piece.color]['K'] = False
+            self.castling_rights[piece.color]['Q'] = False
+
+        # Rook move clears that side's castling right
+        if isinstance(piece, Rook):
+            if piece.color == 'white':
+                if initial.col == 0:   self.castling_rights['white']['Q'] = False
+                elif initial.col == 7: self.castling_rights['white']['K'] = False
+            else:
+                if initial.col == 0:   self.castling_rights['black']['Q'] = False
+                elif initial.col == 7: self.castling_rights['black']['K'] = False
 
         piece.moved = True
-        # clear any move cache on piece (GUI expects this)
         try:
             piece.clear_moves()
         except Exception:
@@ -1101,7 +1101,35 @@ class Board:
             castling |= 1 << 3
 
         # En-passant file: 0-7 or -1 if none
-        ep_file = -1 if self.en_passant_file is None else self.en_passant_file
+       # En-passant file: only set if enemy pawn can actually capture (polyglot rule)
+        ep_file = -1
+        if self.en_passant_file is not None:
+            ep_col = self.en_passant_file
+            # Determine which rank to check for adjacent enemy pawns
+            if self.side_to_move == 'black':
+                # White just did double push, check rank 4 (GUI row 4 = rank 5)
+                # Enemy = black pawns, check if black pawn on adjacent file at rank 5
+                check_row = 3  # GUI row 3 = rank 5
+                enemy_pawn_idx = 6  # black pawns in bitboard
+                ep_rank_bit = 4  # engine rank index for rank5
+            else:
+                # Black just did double push, check rank 5 (GUI row 3 = rank 4)
+                check_row = 4  # GUI row 4 = rank 4
+                enemy_pawn_idx = 0  # white pawns
+                ep_rank_bit = 3  # engine rank index for rank4
+
+            # Check adjacent files for enemy pawn
+            can_capture = False
+            for dc in [-1, 1]:
+                adj = ep_col + dc
+                if 0 <= adj <= 7:
+                    p = self.squares[check_row][adj].piece
+                    if p and p.name == 'pawn':
+                        can_capture = True
+                        break
+
+            if can_capture:
+                ep_file = ep_col
 
         return bitboards, side, castling, ep_file
     

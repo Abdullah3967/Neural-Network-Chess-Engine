@@ -1090,6 +1090,19 @@ Move Board::search_nn(int depth) {
             int to   = (best.move >> 0) & 0x3F;
             int from = (best.move >> 6) & 0x3F;
 
+            // Convert polyglot castling encoding to normal king move
+            // Polyglot stores: e1->h1 (kingside) or e1->a1 (queenside)
+            // Engine expects:  e1->g1 (kingside) or e1->c1 (queenside)
+            // Check if this is a king move (king is piece index 5 for white, 11 for black)
+            bool is_king_move = false;
+            if (bitboards[5] & (1ULL << from)) is_king_move = true;  // white king
+            if (bitboards[11] & (1ULL << from)) is_king_move = true; // black king
+
+            if (is_king_move) {
+                if (to == from + 3) to = from + 2;  // kingside:  h-file -> g-file
+                if (to == from - 4) to = from - 2;  // queenside: a-file -> c-file
+            }
+
             // Convert polyglot square to engine square
             // Polyglot: rank0=a1, rank7=a8 — same as your engine
             Move m;

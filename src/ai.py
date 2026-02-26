@@ -9,7 +9,7 @@ dll_path = r"C:\Users\Moham\Downloads\Chess AI\src\cppengine"
 os.environ['PATH'] = dll_path + os.pathsep + os.environ['PATH']
 
 import cpp_engine  # now should load properly
-cpp_engine.init_book("Titans.bin")
+
 
 MATE_SCORE = 99999
 DRAW_SCORE = 0

@@ -13,6 +13,7 @@ from board2 import decode_bitboards
 from nn_ai import find_best_move
 import os
 import sys
+from piece import *
 
 # Ensure the folder with onnxruntime.dll is in PATH before importing cpp_engine
 dll_path = r"C:\Users\Moham\Downloads\Chess AI\src\cppengine"
@@ -20,8 +21,10 @@ os.environ['PATH'] = dll_path + os.pathsep + os.environ['PATH']
 
 import cpp_engine  # now should load properly
 from ai import find_best_move_cpp_nn
-# At the top of your main GUI file, after importing cpp_engine
-cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Titans.bin")
+# # At the top of your main GUI file, after importing cpp_engine
+cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\M11.2.bin")
+# cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Cerebellum_Light_Poly.bin")
+
 
 
 class MainPvAI:
@@ -94,6 +97,7 @@ class MainPvAI:
                         captured = self.board.squares[r][c].has_piece()
                         self.board.move(self.dragger.piece, move)
                         self.board.set_en_passant_true(self.dragger.piece)
+                        self.board.side_to_move = 'black'
                         self.dragger.undrag_piece()
                         self.gui.play_sound(captured)
 
@@ -110,9 +114,10 @@ class MainPvAI:
                 # -------------------
                 elif event.type == pygame.USEREVENT and self.next_player == 'black' and not self.game_over:
                     print("AI is thinking...")
+                    print(f"=== AI TURN {self.board.side_to_move} next={self.next_player} ===")
 
-                    # 🔹 Ensure board side matches AI turn
-                    self.board.side_to_move = 'black'
+                    # # 🔹 Ensure board side matches AI turn
+                    # self.board.side_to_move = 'black'
 
                     # Get AI move c++
                     # bbs, side, castling, ep = self.board.to_bitboards()
@@ -124,12 +129,41 @@ class MainPvAI:
                     # #nn python
 
                     # ai_move = find_best_move(self.board, 'black', depth=3)
+                    
+                    #DEBUG
+                    bbs, side, castling, ep_file = self.board.to_bitboards()
+                    print(f"DEBUG: side={side} castling={castling:04b} ep_file={ep_file}")
+                    # Print all 12 bitboards as hex
+                    NAMES = ['WP','WN','WB','WR','WQ','WK','BP','BN','BB','BR','BQ','BK']
+                    for i, bb in enumerate(bbs):
+                        if bb != 0:
+                            print(f"  {NAMES[i]}: {hex(bb)}")
+                    import time
+                    t0 = time.time()
+                    #debug
+                    print(f"Castling rights: {self.board.castling_rights}")
+                    import ctypes
+                    # quick key check - just print what position we're at
+                    print(f"White pieces on board: ", end="")
+                    for r in range(8):
+                        for c in range(8):
+                            p = self.board.squares[r][c].piece
+                            if p and p.color == 'white':
+                                print(f"{p.name}({chr(ord('a')+c)}{8-r})", end=" ")
+                    print()
 
                     #nn c++
                     ai_move = find_best_move_cpp_nn(self.board,depth=5)
+                    elapsed = time.time() - t0
+
+                    source = "BOOK" if elapsed < 0.05 else "SEARCH"
+                    print(f"Move source: {source} ({elapsed*1000:.0f}ms)")
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move
+                        from_sq = chr(ord('a') + fin_c) + str(8 - init_r)  
+                        to_sq   = chr(ord('a') + fin_c) + str(8 - fin_r)
+                        print(f"AI move: ({init_r},{init_c}) -> ({fin_r},{fin_c})")
 
                         # Reconstruct GUI squares & piece using coordinates only
                         gui_initial_sq = self.board.squares[init_r][init_c]
@@ -143,6 +177,17 @@ class MainPvAI:
                             # Apply move using GUI board objects
                             move_obj = Move(gui_initial_sq, gui_final_sq)
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
+                            # DEBUG - print board state after AI move
+                            print(f"After AI move: castling_rights={self.board.castling_rights}")
+                            # Check rook positions after castling
+                            if isinstance(gui_piece, King):
+                                print(f"King moved to ({fin_r},{fin_c})")
+                                for r in range(8):
+                                    for c in range(8):
+                                        p = self.board.squares[r][c].piece
+                                        if p and p.__class__.__name__ == 'Rook':
+                                            print(f"  Rook at ({r},{c})")
+                           
 
                             # Update en-passant (if needed)
                             self.board.set_en_passant_true(gui_piece)
