@@ -21,10 +21,12 @@ os.environ['PATH'] = dll_path + os.pathsep + os.environ['PATH']
 
 import cpp_engine  # now should load properly
 from ai import find_best_move_cpp_nn
-# # At the top of your main GUI file, after importing cpp_engine
+
 cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\M11.2.bin")
 # cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Cerebellum_Light_Poly.bin")
-
+# cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Titans.bin")
+cpp_engine.init_tb(r"C:\Users\Moham\Downloads\syzygy345")
+print(f"TB largest: {cpp_engine.tb_largest()} pieces")
 
 
 class MainPvAI:
@@ -153,7 +155,7 @@ class MainPvAI:
                     print()
 
                     #nn c++
-                    ai_move = find_best_move_cpp_nn(self.board,depth=5)
+                    ai_move = find_best_move_cpp_nn(self.board,depth=1)
                     elapsed = time.time() - t0
 
                     source = "BOOK" if elapsed < 0.05 else "SEARCH"
@@ -185,7 +187,7 @@ class MainPvAI:
                                 for r in range(8):
                                     for c in range(8):
                                         p = self.board.squares[r][c].piece
-                                        if p and p.__class__.__name__ == 'Rook':
+                                        if p and p.__class__.__name__ == 'rook':
                                             print(f"  Rook at ({r},{c})")
                            
 

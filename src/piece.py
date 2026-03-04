@@ -41,11 +41,11 @@ class Bishop(Piece):
 
 class Rook(Piece):
     def __init__(self, color):
-        super().__init__('Rook', color, 5.63)
+        super().__init__('rook', color, 5.63)
 
 class Queen(Piece):
     def __init__(self, color):
-        super().__init__('Queen', color, 9.5)
+        super().__init__('queen', color, 9.5)
 
 class King(Piece):
     def __init__(self, color):

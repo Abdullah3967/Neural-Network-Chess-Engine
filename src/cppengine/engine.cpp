@@ -19,6 +19,9 @@
 #include <memory>  
 #include "polyglot_keys.h"
 #include <fstream>
+#include <random>
+#define TB_NO_THREADS    
+#define TB_NO_HW_POP   
 
 
 #ifdef _MSC_VER
@@ -37,6 +40,7 @@ static Ort::Env& get_env() {
     static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "ChessNN");
     return env;
 }
+static std::mt19937_64 rng(std::random_device{}());
 
 static Ort::Session& get_session() {
     static std::unique_ptr<Ort::Session> session;
@@ -126,6 +130,60 @@ uint64_t compute_polyglot_key(
     if (side == 0) key ^= Random64[780];
     return key;
 }
+
+// ── Syzygy tablebase probe ────────────────────────────────────────────────────
+static int probe_wdl(const Board& board) {
+    uint64_t white   = board.bitboards[0] | board.bitboards[1] | board.bitboards[2]
+                     | board.bitboards[3] | board.bitboards[4] | board.bitboards[5];
+    uint64_t black   = board.bitboards[6] | board.bitboards[7] | board.bitboards[8]
+                     | board.bitboards[9] | board.bitboards[10]| board.bitboards[11];
+    uint64_t kings   = board.bitboards[5] | board.bitboards[11];
+    uint64_t queens  = board.bitboards[4] | board.bitboards[10];
+    uint64_t rooks   = board.bitboards[3] | board.bitboards[9];
+    uint64_t bishops = board.bitboards[2] | board.bitboards[8];
+    uint64_t knights = board.bitboards[1] | board.bitboards[7];
+    uint64_t pawns   = board.bitboards[0] | board.bitboards[6];
+
+    int ep_sq = 0;
+    if (board.ep_file >= 0) {
+        ep_sq = (board.side == 0) ? (5 * 8 + board.ep_file)
+                                  : (2 * 8 + board.ep_file);
+    }
+
+    unsigned result = tb_probe_wdl(
+        white, black,
+        kings, queens, rooks, bishops, knights, pawns,
+        ep_sq,
+        board.side == 0
+    );
+
+   if (result == TB_RESULT_FAILED) return -99;
+
+    switch (TB_GET_WDL(result)) {
+        case 4: return  2;  // win
+        case 3: return  1;  // cursed win
+        case 2: return  0;  // draw
+        case 1: return -1;  // blessed loss
+        case 0: return -2;  // loss
+        default: return 0;
+    }
+}
+
+
+static int wdl_to_score(int wdl, int depth) {
+    // Use depth so negamax prefers faster wins and delays losses.
+    // depth here is the remaining depth — higher remaining depth means
+    // we found this result closer to the root (shallower in tree = faster).
+    // We add depth so a win found at depth=3 scores higher than depth=1.
+    switch (wdl) {
+        case  2: return  90000 + depth;  // win:  prefer sooner  (+depth)
+        case  1: return   1000 + depth;  // cursed win
+        case -1: return  -1000 - depth;  // blessed loss
+        case -2: return -90000 - depth;  // loss: prefer later   (-depth)
+        default: return  0;
+    }
+}
+
 
 
 
@@ -1052,7 +1110,21 @@ int quiescence_nn(Board &board, int alpha, int beta) {
     return alpha;
 }
 
-int negamax_nn(Board &board, int depth, int alpha, int beta) {
+int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZeroing) {
+    // ── TB leaf probe (only valid after a capture or pawn move) ──────────
+    if (TB_LARGEST > 0 && lastMoveWasZeroing) {
+        uint64_t all = board.bitboards[0] | board.bitboards[1] | board.bitboards[2]
+                     | board.bitboards[3] | board.bitboards[4] | board.bitboards[5]
+                     | board.bitboards[6] | board.bitboards[7] | board.bitboards[8]
+                     | board.bitboards[9] | board.bitboards[10]| board.bitboards[11];
+        if (popcount64(all) <= (int)TB_LARGEST) {
+            int wdl = probe_wdl(board);
+            if (wdl != -99) {
+                return wdl_to_score(wdl, depth);
+            }
+        }
+    }
+
     if (depth == 0)
         return quiescence_nn(board, alpha, beta);
 
@@ -1065,71 +1137,162 @@ int negamax_nn(Board &board, int depth, int alpha, int beta) {
 
     for (auto &m_pair : moves_scored) {
         Move &m = m_pair.first;
+
+        // Zeroing move = capture (something on to_sq) or pawn move
+        bool zeroing = false;
+        uint64_t opp = (board.side == 0)
+            ? (board.bitboards[6]|board.bitboards[7]|board.bitboards[8]
+              |board.bitboards[9]|board.bitboards[10]|board.bitboards[11])
+            : (board.bitboards[0]|board.bitboards[1]|board.bitboards[2]
+              |board.bitboards[3]|board.bitboards[4]|board.bitboards[5]);
+        if (opp & (1ULL << m.to_sq)) zeroing = true;          // capture
+        if (board.side == 0 && (board.bitboards[0] & (1ULL << m.from_sq))) zeroing = true; // white pawn
+        if (board.side == 1 && (board.bitboards[6] & (1ULL << m.from_sq))) zeroing = true; // black pawn
+
         Board::MoveInfo info = board.apply_move(m);
-        int eval = -negamax_nn(board, depth - 1, -beta, -alpha);
+        int eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing);
         board.undo_move(m, info);
 
         if (eval > maxEval) maxEval = eval;
-        if (eval > alpha) alpha = eval;
-        if (alpha >= beta) break;
+        if (eval > alpha)   alpha   = eval;
+        if (alpha >= beta)  break;
     }
     return maxEval;
 }
+
 Move Board::search_nn(int depth) {
-     // Check opening book first
+    // ── 1. Opening book ───────────────────────────────────────────────────
     if (!poly_book.empty()) {
         uint64_t key = compute_polyglot_key(bitboards, side, castling, ep_file);
         auto range = find_key_range(poly_book, key);
+
         if (range.first != range.second) {
-            // Pick highest weight move
-            auto best = poly_book[range.first];
-            for (size_t i = range.first + 1; i < range.second; ++i)
-                if (poly_book[i].weight > best.weight)
-                    best = poly_book[i];
+            uint64_t totalWeight = 0;
+            for (size_t i = range.first; i < range.second; ++i) {
+                uint64_t adjusted = static_cast<uint64_t>(
+                    std::sqrt(static_cast<double>(poly_book[i].weight)));
+                if (adjusted == 0) adjusted = 1;
+                totalWeight += adjusted;
+            }
+            if (totalWeight == 0) totalWeight = 1;
 
-            int to   = (best.move >> 0) & 0x3F;
-            int from = (best.move >> 6) & 0x3F;
+            std::uniform_int_distribution<uint64_t> dist(0, totalWeight - 1);
+            uint64_t r = dist(rng);
+            uint64_t cumulative = 0;
+            PolyBookEntry chosen = poly_book[range.first];
 
-            // Convert polyglot castling encoding to normal king move
-            // Polyglot stores: e1->h1 (kingside) or e1->a1 (queenside)
-            // Engine expects:  e1->g1 (kingside) or e1->c1 (queenside)
-            // Check if this is a king move (king is piece index 5 for white, 11 for black)
-            bool is_king_move = false;
-            if (bitboards[5] & (1ULL << from)) is_king_move = true;  // white king
-            if (bitboards[11] & (1ULL << from)) is_king_move = true; // black king
-
-            if (is_king_move) {
-                if (to == from + 3) to = from + 2;  // kingside:  h-file -> g-file
-                if (to == from - 4) to = from - 2;  // queenside: a-file -> c-file
+            for (size_t i = range.first; i < range.second; ++i) {
+                uint64_t adjusted = static_cast<uint64_t>(
+                    std::sqrt(static_cast<double>(poly_book[i].weight)));
+                if (adjusted == 0) adjusted = 1;
+                cumulative += adjusted;
+                if (r < cumulative) { chosen = poly_book[i]; break; }
             }
 
-            // Convert polyglot square to engine square
-            // Polyglot: rank0=a1, rank7=a8 — same as your engine
-            Move m;
-            m.from_sq = from;
-            m.to_sq   = to;
+            int to   = (chosen.move >> 0) & 0x3F;
+            int from = (chosen.move >> 6) & 0x3F;
+
+            bool is_king_move = false;
+            if (bitboards[5]  & (1ULL << from)) is_king_move = true;
+            if (bitboards[11] & (1ULL << from)) is_king_move = true;
+            if (is_king_move) {
+                if (to == from + 3) to = from + 2;
+                if (to == from - 4) to = from - 2;
+            }
+
+            Move m; m.from_sq = from; m.to_sq = to;
             return m;
         }
     }
+
+    // ── 2. TB root probe via tb_probe_root_dtz ────────────────────────────
+    if (TB_LARGEST > 0) {
+        uint64_t all = bitboards[0]|bitboards[1]|bitboards[2]|bitboards[3]
+                      |bitboards[4]|bitboards[5]|bitboards[6]|bitboards[7]
+                      |bitboards[8]|bitboards[9]|bitboards[10]|bitboards[11];
+
+        if (popcount64(all) <= (int)TB_LARGEST) {
+            uint64_t white   = bitboards[0]|bitboards[1]|bitboards[2]
+                             |bitboards[3]|bitboards[4]|bitboards[5];
+            uint64_t black   = bitboards[6]|bitboards[7]|bitboards[8]
+                             |bitboards[9]|bitboards[10]|bitboards[11];
+            uint64_t kings   = bitboards[5] | bitboards[11];
+            uint64_t queens  = bitboards[4] | bitboards[10];
+            uint64_t rooks   = bitboards[3] | bitboards[9];
+            uint64_t bishops = bitboards[2] | bitboards[8];
+            uint64_t knights = bitboards[1] | bitboards[7];
+            uint64_t pawns   = bitboards[0] | bitboards[6];
+            unsigned ep_sq   = (ep_file >= 0)
+                ? ((side == 0) ? (unsigned)(5*8 + ep_file)
+                               : (unsigned)(2*8 + ep_file))
+                : 0u;
+
+            TbRootMoves results;
+
+            int ok = tb_probe_root_dtz(
+                white, black, kings, queens, rooks, bishops, knights, pawns,
+                0,        // rule50 — not tracked yet, safe for non-50-move positions
+                ep_sq,
+                side == 0,
+                true,    // hasRepeated — not tracked yet
+                &results
+            );
+
+            if (ok && results.size > 0) {
+                // Pick the move with the highest rank
+                // Equal-ranked moves all lead to optimal play per Pyrrhic docs
+                int      bestRank  = INT_MIN;
+                uint16_t bestPMove = results.moves[0].move;
+
+                for (unsigned i = 0; i < results.size; i++) {
+                    if ((int)results.moves[i].tbRank > bestRank) {
+                        bestRank  = (int)results.moves[i].tbRank;
+                        bestPMove = results.moves[i].move;
+                    }
+                }
+
+                Move m;
+                m.from_sq = (int)PYRRHIC_MOVE_FROM(bestPMove);
+                m.to_sq   = (int)PYRRHIC_MOVE_TO(bestPMove);
+                return m;
+            }
+            // If probe failed, fall through to normal search
+        }
+    }
+
+
+    // ── 3. Normal negamax search ──────────────────────────────────────────
     auto moves = generate_moves_scored();
-    if (moves.empty()) return Move{0,0};
+    if (moves.empty()) return Move{0, 0};
 
-    Move bestMove = moves[0].first;
-    int bestScore = -1000000;
+    Move bestMove  = moves[0].first;
+    int  bestScore = -1000000;
 
-    for (auto &m : moves) {
-        Board::MoveInfo info = apply_move(m.first);
-        int score = -negamax_nn(*this, depth - 1, -1000000, 1000000);
+    for (auto& m : moves) {
+        // Zeroing = capture or pawn move
+        bool zeroing = false;
+        uint64_t opp = (side == 0)
+            ? (bitboards[6]|bitboards[7]|bitboards[8]
+              |bitboards[9]|bitboards[10]|bitboards[11])
+            : (bitboards[0]|bitboards[1]|bitboards[2]
+              |bitboards[3]|bitboards[4]|bitboards[5]);
+        if (opp & (1ULL << m.first.to_sq)) zeroing = true;
+        if (side == 0 && (bitboards[0] & (1ULL << m.first.from_sq))) zeroing = true;
+        if (side == 1 && (bitboards[6] & (1ULL << m.first.from_sq))) zeroing = true;
+
+        MoveInfo info = apply_move(m.first);
+        int score = -negamax_nn(*this, depth - 1, -1000000, 1000000, zeroing);
         undo_move(m.first, info);
 
         if (score > bestScore) {
             bestScore = score;
-            bestMove = m.first;
+            bestMove  = m.first;
         }
     }
 
     return bestMove;
 }
+    
 // ===============================
 // PERFT
 // ===============================

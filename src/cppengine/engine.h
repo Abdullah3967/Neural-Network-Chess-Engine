@@ -3,6 +3,10 @@
 #include <cstdint>
 #include <vector>
 #include <string>
+#include "tbprobe.h"
+#include "api.h"
+
+
 
 
 #pragma pack(push, 1)
@@ -12,7 +16,7 @@ struct Move {
     int to_sq;   // 0..63
 };
 
-struct PolyBookEntry {   // <-- FIXED: added missing 's'
+struct PolyBookEntry {   
     uint64_t key;
     uint16_t move;
     uint16_t weight;

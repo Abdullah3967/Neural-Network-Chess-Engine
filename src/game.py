@@ -48,6 +48,29 @@ class Game:
                     piece.texture_rect = img.get_rect(center=img_centre)
                     surface.blit(img ,piece.texture_rect)
 
+
+                    
+    def show_endgame_pieces(self, surface, board_override=None):
+            """
+            Draw pieces for a custom board (for testing endgame positions).
+            If board_override is None, defaults to self.board.
+            """
+            board_to_draw = board_override if board_override else self.board
+
+            for row in range(ROWS):
+                for col in range(COLS):
+                    square = board_to_draw.squares[row][col]
+                    if square.has_piece():
+                        piece = square.piece
+
+                        # Only draw normally (ignore dragger piece)
+                        if piece is not getattr(self.dragger, "piece", None):
+                            piece.set_texture(size=80)
+                            img = pygame.image.load(piece.texture)
+                            img_centre = col * square_size + square_size // 2, row * square_size + square_size // 2
+                            piece.texture_rect = img.get_rect(center=img_centre)
+                            surface.blit(img, piece.texture_rect)
+
     def show_moves(self,surface):
         theme=self.config.theme
         if self.dragger.dragging:

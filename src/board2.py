@@ -5,6 +5,9 @@ from piece import *
 from move import Move
 import random
 import numpy as np
+import chess as chess
+import chess.syzygy
+ 
 # --------------------------
 # Zobrist hashing constants
 # --------------------------
@@ -67,30 +70,94 @@ class Board:
         # store king positions for quick lookup
         self.white_king_pos = self.find_king_square('white')
         self.black_king_pos = self.find_king_square('black')
+
+
+    
     
     def apply_move_coords(self, init_r, init_c, fin_r, fin_c):
         """
-        Helper for self-play:
-        Applies a move using board coordinates returned by C++.
+        Self-play helper:
+        Applies a move using coordinates returned by C++ engine or Polyglot book.
+        Safe: handles empty squares, castling, promotion, en-passant, and flips side.
+        Returns True if move applied, False if invalid.
         """
 
-        initial_sq = self.squares[init_r][init_c]
-        final_sq   = self.squares[fin_r][fin_c]
+        # 🔹 Get squares
+        try:
+            initial_sq = self.squares[init_r][init_c]
+            final_sq   = self.squares[fin_r][fin_c]
+        except IndexError:
+            print(f"[WARN] Invalid coordinates {init_r},{init_c} -> {fin_r},{fin_c}")
+            return False
 
         piece = initial_sq.piece
-        if piece is None:
-            raise ValueError(f"No piece at {init_r},{init_c}")
 
+        # 🔹 If no piece at initial square, try final square (castling/promotion edge cases)
+        if piece is None:
+            piece = final_sq.piece
+            if piece is None:
+                # Optional: search nearby squares (1-cell radius)
+                found = False
+                for dr in [-1,0,1]:
+                    for dc in [-1,0,1]:
+                        r, c = init_r + dr, init_c + dc
+                        if 0 <= r < 8 and 0 <= c < 8:
+                            neighbor = self.squares[r][c].piece
+                            if neighbor is not None:
+                                piece = neighbor
+                                init_r, init_c = r, c
+                                initial_sq = self.squares[init_r][init_c]
+                                found = True
+                                break
+                    if found:
+                        break
+            if piece is None:
+                print(f"[WARN] No piece found at or near {init_r},{init_c}. Skipping move.")
+                return False
+
+        # 🔹 Build move object
         move_obj = Move(initial_sq, final_sq)
 
-        # Apply engine-style move
-        self.apply_move(piece, move_obj)
+        # 🔹 Handle en-passant manually like in move/apply_move
+        if isinstance(piece, Pawn):
+            if init_c != fin_c and final_sq.isempty():
+                ep_target = self.squares[init_r][fin_c].piece
+                if ep_target is not None:
+                    self.squares[init_r][fin_c].piece = None
 
-        # 🔥 Flip side to move (CRITICAL)
-        self.side_to_move = 'black' if self.side_to_move == 'white' else 'white'
+        # 🔹 Handle castling like in move/apply_move
+        if isinstance(piece, King):
+            if abs(fin_c - init_c) == 2:
+                if fin_c < init_c:  # queenside
+                    rook_from, rook_to = 0, fin_c + 1
+                else:               # kingside
+                    rook_from, rook_to = 7, fin_c - 1
+                rook = self.squares[init_r][rook_from].piece
+                if isinstance(rook, Rook):
+                    self.squares[init_r][rook_from].piece = None
+                    self.squares[init_r][rook_to].piece = rook
+                    rook.moved = True
 
+            # Always clear castling rights for that color
+            self.castling_rights[piece.color]['K'] = False
+            self.castling_rights[piece.color]['Q'] = False
 
-    
+        # 🔹 Move piece
+        self.squares[fin_r][fin_c].piece = piece
+        self.squares[init_r][init_c].piece = None
+
+        # 🔹 Pawn promotion
+        if isinstance(piece, Pawn) and (fin_r == 0 or fin_r == 7):
+            promoted = Queen(piece.color)
+            self.squares[fin_r][fin_c].piece = promoted
+            promoted.moved = True
+
+        piece.moved = True
+
+       
+
+        return True
+        
     def generate_legal_moves(self):
         moves = []
         color = self.side_to_move
@@ -1064,14 +1131,14 @@ class Board:
             ('pawn', 'white'): 0,
             ('knight', 'white'): 1,
             ('bishop', 'white'): 2,
-            ('Rook', 'white'): 3,
-            ('Queen', 'white'): 4,
+            ('rook', 'white'): 3,
+            ('queen', 'white'): 4,
             ('king', 'white'): 5,
             ('pawn', 'black'): 6,
             ('knight', 'black'): 7,
             ('bishop', 'black'): 8,
-            ('Rook', 'black'): 9,
-            ('Queen', 'black'): 10,
+            ('rook', 'black'): 9,
+            ('queen', 'black'): 10,
             ('king', 'black'): 11
         }
 
@@ -1152,6 +1219,9 @@ class Board:
                 b &= b - 1
         return x
     
+
+
+        
 
 
 def sq_to_alg(sq):

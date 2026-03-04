@@ -2,6 +2,7 @@ from board2 import Board
 from cpp_helper import get_best_move
 import os
 import sys
+from move import Move
 
 
 # Ensure the folder with onnxruntime.dll is in PATH before importing cpp_engine
@@ -45,8 +46,8 @@ PIECE_SORT_VALUE = {
     'pawn':   1,
     'knight': 3,
     'bishop': 3,
-    'Rook':   5,
-    'Queen':  9,
+    'rook':   5,
+    'queen':  9,
     'king':   1000
 }
 
@@ -284,46 +285,6 @@ def find_best_move_cpp_nn(gui_board, depth=5):
         return None
 
     return move  # already (from_row, from_col, to_row, to_col) from pybind wrapper
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# def find_best_move(gui_board, color, depth=2):
-#     # Create a fast search board and copy state
-#     board = Board()             # new instance
-#     board.copy_from(gui_board)  # copy current GUI board state
-
-#     # Run negamax on the search board
-#     score, best = negamax(board, depth, color, color, -float('inf'), float('inf'))
-
-#     if best:
-#         piece, move = best
-#         if piece.color != color:
-#             print("AI tried to return a wrong-color move! Ignoring.")
-#             return None
-
-#     return best
-
-
-
-
-
 
 
 
