@@ -20,8 +20,10 @@
 #include "polyglot_keys.h"
 #include <fstream>
 #include <random>
+#include <chrono>
 #define TB_NO_THREADS    
 #define TB_NO_HW_POP   
+inline int pop_lsb(uint64_t &bb);
 
 
 #ifdef _MSC_VER
@@ -32,6 +34,85 @@
 // Helpers
 // -----------------------------
 // -----------------------------
+
+// ── Transposition Table ───────────────────────────────────────────────────────
+enum TTFlag { TT_EXACT = 0, TT_LOWER = 1, TT_UPPER = 2 };
+
+struct TTEntry {
+    uint64_t hash  = 0;      // 8 bytes
+    int      score = 0;      // 4 bytes
+    int16_t  depth = 0;      // 2 bytes
+    uint8_t  flag  = 0;      // 1 byte
+    uint8_t  from  = 0;      // 1 byte  ← split Move into two bytes
+    uint8_t  to    = 0;      // 1 byte
+    uint8_t  pad   = 0;      // 1 byte padding
+};
+// Total: 16 bytes exactly
+static constexpr int TT_SIZE = 1 << 18;
+static TTEntry tt[TT_SIZE];
+
+// ── Zobrist keys ──────────────────────────────────────────────────────────────
+static uint64_t ZOBRIST_PIECE[12][64];
+static uint64_t ZOBRIST_SIDE;
+static uint64_t ZOBRIST_CASTLING[16];
+static uint64_t ZOBRIST_EP[8];
+static bool zobrist_initialized = false;
+
+void init_zobrist() {
+    if (zobrist_initialized) return;
+    std::mt19937_64 zrng(0xdeadbeefcafe1234ULL); 
+    for (int p = 0; p < 12; p++)
+        for (int s = 0; s < 64; s++)
+            ZOBRIST_PIECE[p][s] = zrng();
+    ZOBRIST_SIDE = zrng();
+    for (int i = 0; i < 16; i++) ZOBRIST_CASTLING[i] = zrng();
+    for (int i = 0; i < 8;  i++) ZOBRIST_EP[i]       = zrng();
+    zobrist_initialized = true;
+}
+
+uint64_t compute_hash(const Board& b) {
+    uint64_t h = 0;
+    for (int p = 0; p < 12; p++) {
+        uint64_t bb = b.bitboards[p];
+        while (bb) {
+            int sq = pop_lsb(bb);
+            h ^= ZOBRIST_PIECE[p][sq];
+        }
+    }
+    if (b.side == 1) h ^= ZOBRIST_SIDE;
+    h ^= ZOBRIST_CASTLING[b.castling & 0xF];
+    if (b.ep_file >= 0) h ^= ZOBRIST_EP[b.ep_file];
+    return h;
+}
+
+
+// ── Search statistics ─────────────────────────────────────────────────────────
+struct SearchStats {
+    int nodes       = 0;  // total nodes visited in negamax
+    int qnodes      = 0;  // quiescence nodes
+    int beta_cuts   = 0;  // beta cutoffs (pruning)
+    int tb_hits     = 0;  // TB probe hits (leaf)
+    int tb_root_hit = 0;  // TB root probe success
+    int nn_calls    = 0;  // ONNX eval calls
+    int tt_hits     = 0; //transposition table
+    void reset() { nodes=qnodes=beta_cuts=tb_hits=tb_root_hit=nn_calls=0; }
+    void print(double ms) const {
+        int total = nodes + qnodes;
+        std::cout << "=== SEARCH STATS ===\n"
+                  << "  negamax nodes : " << nodes    << "\n"
+                  << "  quiescence    : " << qnodes   << "\n"
+                  << "  total nodes   : " << total    << "\n"
+                  << "  beta cutoffs  : " << beta_cuts << "\n"
+                  << "   TT hits       : " << tt_hits   << "\n"
+                  << "  TB leaf hits  : " << tb_hits  << "\n"
+                  << "  TB root hit   : " << tb_root_hit << "\n"
+                  << "  NN eval calls : " << nn_calls << "\n"
+                  << "  time (ms)     : " << ms       << "\n"
+                  << "  knodes/sec    : " << (total / std::max(ms,1.0) * 1000.0 / 1000.0) << "\n"
+                  << "====================\n";
+    }
+};
+static SearchStats g_stats;
 
 // -----------------------------
 // Lazy ONNX runtime accessors
@@ -1081,12 +1162,19 @@ float Board::evaluate_onnx() const {
 
 int Board::evaluate_nn() const {
     // Call the ONNX evaluation and convert to int for search
+    g_stats.nn_calls++;
     return static_cast<int>(evaluate_onnx() * 1000.0f);
 }
-int quiescence_nn(Board &board, int alpha, int beta) {
-    int stand_pat = board.evaluate_nn(); // use NN instead of PST
+int quiescence_nn(Board &board, int alpha, int beta, 
+                  int stand_pat_override = -999999, int qs_depth = 3) {
+    g_stats.qnodes++;
+    int stand_pat = (stand_pat_override != -999999) 
+                  ? stand_pat_override 
+                  : board.evaluate();  
 
-    constexpr int DELTA_MARGIN = 100; // keep delta pruning
+    if (qs_depth == 0) return stand_pat;  
+
+    constexpr int DELTA_MARGIN = 100;
     if (stand_pat + DELTA_MARGIN < alpha) return alpha;
     if (stand_pat >= beta) return beta;
     if (alpha < stand_pat) alpha = stand_pat;
@@ -1098,7 +1186,7 @@ int quiescence_nn(Board &board, int alpha, int beta) {
 
         bool is_capture_or_promo = info.captured_piece_type != -1 || info.promotion != -1;
         if (is_capture_or_promo) {
-            int score = -quiescence_nn(board, -beta, -alpha);
+            int score = -quiescence_nn(board, -beta, -alpha, -999999, qs_depth - 1);
             board.undo_move(m, info);
             if (score >= beta) return beta;
             if (score > alpha) alpha = score;
@@ -1111,56 +1199,118 @@ int quiescence_nn(Board &board, int alpha, int beta) {
 }
 
 int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZeroing) {
-    // ── TB leaf probe (only valid after a capture or pawn move) ──────────
+    g_stats.nodes++;
+
+    // ── TT probe ─────────────────────────────────────────────────────────
+    uint64_t hash = compute_hash(board);
+    int tt_idx = hash & (TT_SIZE - 1);
+    TTEntry& tte = tt[tt_idx];
+    Move tt_move{0, 0};
+
+    if (tte.hash == hash && tte.depth >= depth) {
+        g_stats.tt_hits++;
+        // ── RETRIEVE ─────────────────────────────────────────────────────
+        if (tte.flag == TT_EXACT) return tte.score;
+        if (tte.flag == TT_LOWER && tte.score > alpha) alpha = tte.score;
+        if (tte.flag == TT_UPPER && tte.score < beta)  beta  = tte.score;
+        if (alpha >= beta) return tte.score;
+    }
+    // Always use TT best move for ordering if hash matches
+    if (tte.hash == hash) {
+        tt_move.from_sq = tte.from;
+        tt_move.to_sq   = tte.to;
+    }
+
+    // ── TB probe ─────────────────────────────────────────────────────────
     if (TB_LARGEST > 0 && lastMoveWasZeroing) {
-        uint64_t all = board.bitboards[0] | board.bitboards[1] | board.bitboards[2]
-                     | board.bitboards[3] | board.bitboards[4] | board.bitboards[5]
-                     | board.bitboards[6] | board.bitboards[7] | board.bitboards[8]
-                     | board.bitboards[9] | board.bitboards[10]| board.bitboards[11];
+        uint64_t all = 0;
+        for (int i = 0; i < 12; i++) all |= board.bitboards[i];
         if (popcount64(all) <= (int)TB_LARGEST) {
             int wdl = probe_wdl(board);
             if (wdl != -99) {
+                g_stats.tb_hits++;
                 return wdl_to_score(wdl, depth);
             }
         }
     }
 
-    if (depth == 0)
-        return quiescence_nn(board, alpha, beta);
+    if (depth == 0) {
+        int pst     = board.evaluate();
+        int nn      = board.evaluate_nn();
+        int blended = (nn * 6 + pst * 4) / 10;
+        return quiescence_nn(board, alpha, beta, blended);
+    }
 
-    int maxEval = -1000000;
+    int orig_alpha = alpha;
+    int maxEval    = -1000000;
+    Move bestMove{0, 0};
+
     auto moves_scored = board.generate_moves_scored();
+
+    // ── TT move ordering ─────────────────────────────────────────────────
+    if (tt_move.from_sq != tt_move.to_sq) {
+        for (auto& mp : moves_scored) {
+            if (mp.first.from_sq == tt_move.from_sq &&
+                mp.first.to_sq   == tt_move.to_sq) {
+                mp.second += 10000;
+                break;
+            }
+        }
+    }
+
     std::sort(moves_scored.begin(), moves_scored.end(),
-              [](const std::pair<Move,int> &a, const std::pair<Move,int> &b) {
+              [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
                   return a.second > b.second;
               });
 
     for (auto &m_pair : moves_scored) {
         Move &m = m_pair.first;
 
-        // Zeroing move = capture (something on to_sq) or pawn move
         bool zeroing = false;
         uint64_t opp = (board.side == 0)
             ? (board.bitboards[6]|board.bitboards[7]|board.bitboards[8]
               |board.bitboards[9]|board.bitboards[10]|board.bitboards[11])
             : (board.bitboards[0]|board.bitboards[1]|board.bitboards[2]
               |board.bitboards[3]|board.bitboards[4]|board.bitboards[5]);
-        if (opp & (1ULL << m.to_sq)) zeroing = true;          // capture
-        if (board.side == 0 && (board.bitboards[0] & (1ULL << m.from_sq))) zeroing = true; // white pawn
-        if (board.side == 1 && (board.bitboards[6] & (1ULL << m.from_sq))) zeroing = true; // black pawn
+        if (opp & (1ULL << m.to_sq)) zeroing = true;
+        if (board.side == 0 && (board.bitboards[0] & (1ULL << m.from_sq))) zeroing = true;
+        if (board.side == 1 && (board.bitboards[6] & (1ULL << m.from_sq))) zeroing = true;
 
         Board::MoveInfo info = board.apply_move(m);
         int eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing);
         board.undo_move(m, info);
 
-        if (eval > maxEval) maxEval = eval;
-        if (eval > alpha)   alpha   = eval;
-        if (alpha >= beta)  break;
+        if (eval > maxEval) { maxEval = eval; bestMove = m; }
+        if (eval > alpha)     alpha = eval;
+        if (alpha >= beta) {
+            g_stats.beta_cuts++;
+            // ── STORE lower bound ─────────────────────────────────────────
+            tte.hash  = hash;
+            tte.score = maxEval;
+            tte.depth = (int16_t)depth;
+            tte.flag  = (uint8_t)TT_LOWER;
+            tte.from  = (uint8_t)bestMove.from_sq;
+            tte.to    = (uint8_t)bestMove.to_sq;
+            return maxEval;
+        }
     }
+
+    // ── STORE exact or upper bound ────────────────────────────────────────
+    tte.hash  = hash;
+    tte.score = maxEval;
+    tte.depth = (int16_t)depth;
+    tte.flag  = (uint8_t)(maxEval <= orig_alpha ? TT_UPPER : TT_EXACT);
+    tte.from  = (uint8_t)bestMove.from_sq;
+    tte.to    = (uint8_t)bestMove.to_sq;
+
     return maxEval;
 }
 
 Move Board::search_nn(int depth) {
+    init_zobrist();
+    g_stats.reset();
+    auto t0 = std::chrono::high_resolution_clock::now();
+
     // ── 1. Opening book ───────────────────────────────────────────────────
     if (!poly_book.empty()) {
         uint64_t key = compute_polyglot_key(bitboards, side, castling, ep_file);
@@ -1239,6 +1389,7 @@ Move Board::search_nn(int depth) {
             );
 
             if (ok && results.size > 0) {
+                g_stats.tb_root_hit++;
                 // Pick the move with the highest rank
                 // Equal-ranked moves all lead to optimal play per Pyrrhic docs
                 int      bestRank  = INT_MIN;
@@ -1289,52 +1440,13 @@ Move Board::search_nn(int depth) {
             bestMove  = m.first;
         }
     }
+    auto t1 = std::chrono::high_resolution_clock::now();
+    double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    g_stats.print(ms);
 
     return bestMove;
 }
-    
-// ===============================
-// PERFT
-// ===============================
 
-uint64_t Board::perft(int depth) {
-    if (depth == 0)
-        return 1;
-
-    uint64_t nodes = 0;
-
-    auto moves = generate_moves_scored();
-
-    for (auto &m_pair : moves) {
-        Move m = m_pair.first;
-
-        MoveInfo info = apply_move(m);
-        nodes += perft(depth - 1);
-        undo_move(m, info);
-    }
-
-    return nodes;
-}
-void Board::perft_divide(int depth) {
-    auto moves = generate_moves_scored();
-
-    uint64_t total = 0;
-
-    for (auto &m_pair : moves) {
-        Move m = m_pair.first;
-
-        MoveInfo info = apply_move(m);
-        uint64_t nodes = perft(depth - 1);
-        undo_move(m, info);
-
-        std::cout << "move " << m.from_sq << " -> " << m.to_sq
-                  << " : " << nodes << "\n";
-
-        total += nodes;
-    }
-
-    std::cout << "TOTAL NODES: " << total << "\n";
-}
 void Board::set_startpos() {
     bitboards = {
         0x000000000000FF00ULL, // white pawns

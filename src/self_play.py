@@ -91,7 +91,7 @@ def compute_outcome(gui_board):
 # -------------------------
 # Play one self-play game
 # -------------------------
-def play_one_game(depth=1, max_moves=100):
+def play_one_game(depth=4, max_moves=100):
 
     gui_board = GUIBoard()
     positions = []
@@ -104,7 +104,7 @@ def play_one_game(depth=1, max_moves=100):
         positions.append((bitboards, side))
 
         # Engine move
-        move_tuple = find_best_move_cpp_nn(gui_board, depth=depth)
+        move_tuple = find_best_move_cpp_nn(gui_board, depth=4)
 
         if move_tuple is None:
             print("[ENGINE RETURNED NONE]")
