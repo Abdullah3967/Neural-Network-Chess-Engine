@@ -65,6 +65,20 @@ PYBIND11_MODULE(cpp_engine, m) {
         std::cout << "Book loaded: " << poly_book.size() << " entries\n";
         return (int)poly_book.size();
     }, py::arg("path"));
+    m.def("init_tb", [](const std::string& path) {
+    int ok = tb_init(path.c_str());
+    if (ok) {
+        std::cout << "Syzygy TB loaded: " << TB_LARGEST 
+                  << "-piece tablebases found\n";
+    } else {
+        std::cout << "Syzygy TB failed to load from: " << path << "\n";
+    }
+    return ok;
+}, py::arg("path"));
+
+m.def("tb_largest", []() {
+    return (int)TB_LARGEST;
+});
 }
 
 
