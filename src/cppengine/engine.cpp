@@ -1306,7 +1306,7 @@ int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZer
     return maxEval;
 }
 
-Move Board::search_nn(int depth) {
+Move Board::search_nn(int max_depth) {
     init_zobrist();
     g_stats.reset();
     auto t0 = std::chrono::high_resolution_clock::now();
@@ -1355,13 +1355,17 @@ Move Board::search_nn(int depth) {
         }
     }
 
-    // ── 2. TB root probe via tb_probe_root_dtz ────────────────────────────
-    if (TB_LARGEST > 0) {
-        uint64_t all = bitboards[0]|bitboards[1]|bitboards[2]|bitboards[3]
-                      |bitboards[4]|bitboards[5]|bitboards[6]|bitboards[7]
-                      |bitboards[8]|bitboards[9]|bitboards[10]|bitboards[11];
+    // ── 2. TB root probe ──────────────────────────────────────────────────
+   if (TB_LARGEST > 0) {
+    uint64_t all = bitboards[0]|bitboards[1]|bitboards[2]|bitboards[3]
+                  |bitboards[4]|bitboards[5]|bitboards[6]|bitboards[7]
+                  |bitboards[8]|bitboards[9]|bitboards[10]|bitboards[11];
 
-        if (popcount64(all) <= (int)TB_LARGEST) {
+    std::cout << "TB check: pieces=" << popcount64(all) 
+              << " TB_LARGEST=" << TB_LARGEST << "\n";
+
+    if (popcount64(all) <= (int)TB_LARGEST) {
+        std::cout << "TB probing this position...\n";
             uint64_t white   = bitboards[0]|bitboards[1]|bitboards[2]
                              |bitboards[3]|bitboards[4]|bitboards[5];
             uint64_t black   = bitboards[6]|bitboards[7]|bitboards[8]
@@ -1378,72 +1382,97 @@ Move Board::search_nn(int depth) {
                 : 0u;
 
             TbRootMoves results;
-
             int ok = tb_probe_root_dtz(
                 white, black, kings, queens, rooks, bishops, knights, pawns,
-                0,        // rule50 — not tracked yet, safe for non-50-move positions
-                ep_sq,
-                side == 0,
-                true,    // hasRepeated — not tracked yet
-                &results
-            );
+                0, ep_sq, side == 0, true, &results);
 
             if (ok && results.size > 0) {
                 g_stats.tb_root_hit++;
-                // Pick the move with the highest rank
-                // Equal-ranked moves all lead to optimal play per Pyrrhic docs
                 int      bestRank  = INT_MIN;
                 uint16_t bestPMove = results.moves[0].move;
-
                 for (unsigned i = 0; i < results.size; i++) {
                     if ((int)results.moves[i].tbRank > bestRank) {
                         bestRank  = (int)results.moves[i].tbRank;
                         bestPMove = results.moves[i].move;
                     }
                 }
-
                 Move m;
                 m.from_sq = (int)PYRRHIC_MOVE_FROM(bestPMove);
                 m.to_sq   = (int)PYRRHIC_MOVE_TO(bestPMove);
                 return m;
             }
-            // If probe failed, fall through to normal search
         }
     }
 
-
-    // ── 3. Normal negamax search ──────────────────────────────────────────
-    auto moves = generate_moves_scored();
-    if (moves.empty()) return Move{0, 0};
-
-    Move bestMove  = moves[0].first;
+    // ── 3. Iterative deepening ────────────────────────────────────────────
+    Move bestMove{0, 0};
     int  bestScore = -1000000;
 
-    for (auto& m : moves) {
-        // Zeroing = capture or pawn move
-        bool zeroing = false;
-        uint64_t opp = (side == 0)
-            ? (bitboards[6]|bitboards[7]|bitboards[8]
-              |bitboards[9]|bitboards[10]|bitboards[11])
-            : (bitboards[0]|bitboards[1]|bitboards[2]
-              |bitboards[3]|bitboards[4]|bitboards[5]);
-        if (opp & (1ULL << m.first.to_sq)) zeroing = true;
-        if (side == 0 && (bitboards[0] & (1ULL << m.first.from_sq))) zeroing = true;
-        if (side == 1 && (bitboards[6] & (1ULL << m.first.from_sq))) zeroing = true;
+    for (int iter_depth = 1; iter_depth <= max_depth; iter_depth++) {
 
-        MoveInfo info = apply_move(m.first);
-        int score = -negamax_nn(*this, depth - 1, -1000000, 1000000, zeroing);
-        undo_move(m.first, info);
+        // Get root moves and apply TT ordering from previous iteration
+        auto moves = generate_moves_scored();
+        if (moves.empty()) return Move{0, 0};
 
-        if (score > bestScore) {
-            bestScore = score;
-            bestMove  = m.first;
+        uint64_t root_hash = compute_hash(*this);
+        int      root_idx  = root_hash & (TT_SIZE - 1);
+        TTEntry& root_tte  = tt[root_idx];
+        if (root_tte.hash == root_hash) {
+            for (auto& mp : moves) {
+                if (mp.first.from_sq == (int)root_tte.from &&
+                    mp.first.to_sq   == (int)root_tte.to) {
+                    mp.second += 10000;
+                    break;
+                }
+            }
         }
+        std::sort(moves.begin(), moves.end(),
+                  [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
+                      return a.second > b.second;
+                  });
+
+        // Root alpha-beta — critical: use proper window, not just pick best score
+        int  iter_alpha = -1000000;
+        int  iter_beta  =  1000000;
+        Move iterBest   = moves[0].first;
+        int  iterScore  = -1000000;
+
+        for (auto& m : moves) {
+            bool zeroing = false;
+            uint64_t opp = (side == 0)
+                ? (bitboards[6]|bitboards[7]|bitboards[8]
+                  |bitboards[9]|bitboards[10]|bitboards[11])
+                : (bitboards[0]|bitboards[1]|bitboards[2]
+                  |bitboards[3]|bitboards[4]|bitboards[5]);
+            if (opp & (1ULL << m.first.to_sq)) zeroing = true;
+            if (side == 0 && (bitboards[0] & (1ULL << m.first.from_sq))) zeroing = true;
+            if (side == 1 && (bitboards[6] & (1ULL << m.first.from_sq))) zeroing = true;
+
+            MoveInfo info = apply_move(m.first);
+            int score = -negamax_nn(*this, iter_depth - 1, -iter_beta, -iter_alpha, zeroing);
+            undo_move(m.first, info);
+
+            if (score > iterScore) {
+                iterScore = score;
+                iterBest  = m.first;
+            }
+            if (score > iter_alpha) iter_alpha = score;  // tighten window
+        }
+
+        // Commit this iteration's result — always safe because
+        // iter_depth is fully searched before we update bestMove
+        bestMove  = iterBest;
+        bestScore = iterScore;
+
+        std::cout << "  [ID] depth=" << iter_depth
+                  << " score=" << iterScore
+                  << " move=(" << iterBest.from_sq
+                  << "->" << iterBest.to_sq << ")\n";
     }
+
     auto t1 = std::chrono::high_resolution_clock::now();
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     g_stats.print(ms);
-
     return bestMove;
 }
 
