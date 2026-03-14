@@ -192,13 +192,19 @@ class MainPvAI:
                             self.board.side_to_move = 'white'  # Keep Python board in sync
 
                             # Check for game over
-                            if self.board.is_game_over():
+                            result = self.board.is_game_over()
+                            if result:
                                 self.game_over = True
-                                print("Game Over!")
+                                if result == "black_wins":
+                                    print("Game Over! Black wins!")
+                                elif result == "white_wins":
+                                    print("Game Over! White wins!")
+                                elif result == "stalemate":
+                                    print("Game Over! Stalemate!")
+                                elif result == "draw_repetition":
+                                    print("Game Over! Draw by threefold repetition!")
 
-                    else:
-                        print("Black has no moves. Game over.")
-                        self.game_over = True
+                    
 
 
 

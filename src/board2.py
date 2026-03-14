@@ -70,6 +70,7 @@ class Board:
         # store king positions for quick lookup
         self.white_king_pos = self.find_king_square('white')
         self.black_king_pos = self.find_king_square('black')
+        self.position_history = []#3 fold repetition
 
 
     
@@ -183,14 +184,13 @@ class Board:
                         row_str += str(empty)
                         empty = 0
 
-                    # piece letter
                     letter_map = {
-                        "pawn": "p",
+                        "pawn":   "p",
                         "knight": "n",
                         "bishop": "b",
-                        "Rook": "r",
-                        "Queen": "q",
-                        "king": "k"
+                        "rook":   "r",  # ← fixed
+                        "queen":  "q",  # ← fixed
+                        "king":   "k"
                     }
                     ch = letter_map[p.name]
                     if p.color == "white":
@@ -204,19 +204,15 @@ class Board:
 
         board_part = "/".join(fen_rows)
 
-        # side to move
         side = "w" if self.side_to_move == "white" else "b"
 
-        # castling rights
         castling = ""
         if self.castling_rights["white"]["K"]: castling += "K"
         if self.castling_rights["white"]["Q"]: castling += "Q"
         if self.castling_rights["black"]["K"]: castling += "k"
         if self.castling_rights["black"]["Q"]: castling += "q"
-        if castling == "":
-            castling = "-"
+        if castling == "": castling = "-"
 
-        # en-passant
         if self.en_passant_file is None:
             ep = "-"
         else:
@@ -224,8 +220,13 @@ class Board:
             rank = "6" if self.side_to_move == "white" else "3"
             ep = file_char + rank
 
-        # halfmove & fullmove (not important for eval)
         return f"{board_part} {side} {castling} {ep} 0 1"
+
+    def get_position_key(self):
+        """FEN without move counters — for repetition detection."""
+        fen = self.to_fen()
+        parts = fen.split(" ")
+        return " ".join(parts[:4])  # board + side + castling + ep only
 
 
         
@@ -364,6 +365,7 @@ class Board:
             pass
 
         self.last_move = move
+        self.position_history.append(self.get_position_key())
 
     # ----------------------
     # Game end checks
@@ -439,6 +441,9 @@ class Board:
         # don't do checks before any moves (avoids premature stalemate)
         if self.last_move is None:
             return None
+        
+        if self.is_threefold_repetition:
+            return "draw_repetition"
 
         if self.is_checkmate('white'):
             return "black_wins"
@@ -447,6 +452,13 @@ class Board:
         if self.is_stalemate('white') or self.is_stalemate('black'):
             return "stalemate"
         return None
+    
+    @property
+    def is_threefold_repetition(self):
+        if len(self.position_history) < 8:
+            return False
+        current = self.get_position_key()
+        return self.position_history.count(current) >= 3
 
 
     # ----------------------
@@ -633,6 +645,7 @@ class Board:
             else: self.black_king_pos=(fr,fc)
         piece.moved = True
         self.last_move = move
+        self.position_history.append(self.get_position_key())
 
         return captured, prev_moved, prev_last, moved_pieces
 

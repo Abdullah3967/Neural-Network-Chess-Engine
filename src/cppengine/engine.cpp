@@ -37,6 +37,7 @@ inline int pop_lsb(uint64_t &bb);
 
 // ── Transposition Table ───────────────────────────────────────────────────────
 enum TTFlag { TT_EXACT = 0, TT_LOWER = 1, TT_UPPER = 2 };
+static uint8_t tt_generation = 0;
 
 struct TTEntry {
     uint64_t hash  = 0;      // 8 bytes
@@ -45,7 +46,7 @@ struct TTEntry {
     uint8_t  flag  = 0;      // 1 byte
     uint8_t  from  = 0;      // 1 byte  ← split Move into two bytes
     uint8_t  to    = 0;      // 1 byte
-    uint8_t  pad   = 0;      // 1 byte padding
+     uint8_t  generation = 0;    
 };
 // Total: 16 bytes exactly
 static constexpr int TT_SIZE = 1 << 18;
@@ -464,23 +465,26 @@ Board::MoveInfo Board::apply_move(const Move& m) {
         }
     }
 
-    // 4) En-passant
-    if ((orig_moving % 6 == 0) &&
-        info.captured_piece_type == -1 &&
-        (m.from_sq % 8 != m.to_sq % 8) &&
-        ep_file == (m.to_sq % 8)) {
+   // 4) En-passant
+if ((orig_moving % 6 == 0) &&
+    info.captured_piece_type == -1 &&
+    (m.from_sq % 8 != m.to_sq % 8) &&
+    ep_file >= 0 &&                              // ← ep must be set
+    ep_file == (m.to_sq % 8) &&
+    ((side == 0 && m.to_sq / 8 == 5) ||          // ← white to rank 5
+     (side == 1 && m.to_sq / 8 == 2))) {          // ← black to rank 2
 
-        int cap_sq = (side == 0) ? (m.to_sq - 8) : (m.to_sq + 8);
-        if (cap_sq < 0 || cap_sq > 63) {
-            std::cerr << "apply_move: EP square invalid\n";
-            std::abort();
-        }
-
-        int cap_type = (side == 0) ? 6 : 0;
-        info.captured_piece_bb = (1ULL << cap_sq);
-        info.captured_piece_type = cap_type;
-        bitboards[cap_type] &= ~(1ULL << cap_sq);
+    int cap_sq = (side == 0) ? (m.to_sq - 8) : (m.to_sq + 8);
+    if (cap_sq < 0 || cap_sq > 63) {
+        std::cerr << "apply_move: EP square invalid\n";
+        std::abort();
     }
+
+    int cap_type = (side == 0) ? 6 : 0;
+    info.captured_piece_bb  = (1ULL << cap_sq);
+    info.captured_piece_type = cap_type;
+    bitboards[cap_type] &= ~(1ULL << cap_sq);
+}
 
     // 5) Promotion
     int final_piece_index = orig_moving;
@@ -630,23 +634,36 @@ bool Board::is_square_attacked(int sq, int by_side) const {
     }
 
     // Knights
-    const int KNIGHT_OFFS[8] = {17,15,10,6,-17,-15,-10,-6};
-    attackers = bitboards[1 + base];
-    for (int d : KNIGHT_OFFS) {
-        int t = sq + d;
-        if (t >= 0 && t < 64 && (attackers & (1ULL << t)))
-            return true;
+    
+const int KNIGHT_MOVES[8][2] = {
+    {-2,-1},{-2,1},{-1,-2},{-1,2},
+    {1,-2},{1,2},{2,-1},{2,1}
+};
+attackers = bitboards[1 + base];
+for (auto& km : KNIGHT_MOVES) {
+    int tr = r + km[0];
+    int tc = c + km[1];
+    if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+        int t = tr * 8 + tc;
+        if (attackers & (1ULL << t)) return true;
     }
-
+}
     // King
-    const int KING_OFFS[8] = {1,-1,8,-8,9,7,-9,-7};
-    attackers = bitboards[5 + base];
-    for (int d : KING_OFFS) {
-        int t = sq + d;
-        if (t >= 0 && t < 64 && (attackers & (1ULL << t)))
-            return true;
+   // King
+const int KING_MOVES[8][2] = {
+    {-1,-1},{-1,0},{-1,1},
+    {0,-1},        {0,1},
+    {1,-1},{1,0},{1,1}
+};
+attackers = bitboards[5 + base];
+for (auto& km : KING_MOVES) {
+    int tr = r + km[0];
+    int tc = c + km[1];
+    if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+        int t = tr * 8 + tc;
+        if (attackers & (1ULL << t)) return true;
     }
-
+}
     // Sliding pieces
     auto slide_check = [&](int dr, int dc, uint64_t sliders) {
         int rr = r + dr;
@@ -1207,7 +1224,7 @@ int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZer
     TTEntry& tte = tt[tt_idx];
     Move tt_move{0, 0};
 
-    if (tte.hash == hash && tte.depth >= depth) {
+    if (tte.hash == hash && tte.depth >= depth && tte.generation == tt_generation) {
         g_stats.tt_hits++;
         // ── RETRIEVE ─────────────────────────────────────────────────────
         if (tte.flag == TT_EXACT) return tte.score;
@@ -1291,6 +1308,7 @@ int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZer
             tte.flag  = (uint8_t)TT_LOWER;
             tte.from  = (uint8_t)bestMove.from_sq;
             tte.to    = (uint8_t)bestMove.to_sq;
+            tte.generation = tt_generation;
             return maxEval;
         }
     }
@@ -1302,11 +1320,13 @@ int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZer
     tte.flag  = (uint8_t)(maxEval <= orig_alpha ? TT_UPPER : TT_EXACT);
     tte.from  = (uint8_t)bestMove.from_sq;
     tte.to    = (uint8_t)bestMove.to_sq;
+    tte.generation = tt_generation;
 
     return maxEval;
 }
 
 Move Board::search_nn(int max_depth) {
+    tt_generation++;
     init_zobrist();
     g_stats.reset();
     auto t0 = std::chrono::high_resolution_clock::now();
@@ -1417,7 +1437,8 @@ Move Board::search_nn(int max_depth) {
         uint64_t root_hash = compute_hash(*this);
         int      root_idx  = root_hash & (TT_SIZE - 1);
         TTEntry& root_tte  = tt[root_idx];
-        if (root_tte.hash == root_hash) {
+        if (root_tte.hash == root_hash &&
+    root_tte.generation == tt_generation) {
             for (auto& mp : moves) {
                 if (mp.first.from_sq == (int)root_tte.from &&
                     mp.first.to_sq   == (int)root_tte.to) {
