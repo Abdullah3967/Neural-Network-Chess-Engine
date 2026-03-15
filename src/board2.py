@@ -312,13 +312,15 @@ class Board:
         """Promote pawn to Queen if it reached last rank (used by GUI move)."""
         if isinstance(piece, Pawn) and (final.row == 0 or final.row == 7):
             self.squares[final.row][final.col].piece = Queen(piece.color)
+    
+
     def move(self, piece, move, testing=False):
-        """
-        Non-search move used by GUI/human play. This performs captures, en-passant,
-        promotion (via check_promotion) and castling by moving rook directly.
-        """
         initial = move.initial
         final = move.final
+        print(f"move() called: {piece.name} {piece.color} from ({initial.row},{initial.col}) to ({final.row},{final.col})")
+        existing = self.squares[final.row][final.col].piece
+        if existing:
+            print(f"  WARNING: destination already has {existing.name} {existing.color}")
         en_passant_empty = self.squares[final.row][final.col].isempty()
 
         # Remove from origin and place at destination (basic)
@@ -327,12 +329,20 @@ class Board:
 
         # Pawn: en-passant capture detection or promotion
         if isinstance(piece, Pawn):
+            
             difference = final.col - initial.col
+            print(f"PAWN MOVE: diff={difference} en_passant_empty={en_passant_empty}")
+            print(f"  final square piece: {self.squares[final.row][final.col].piece}")
             if difference != 0 and en_passant_empty:
+                target = self.squares[initial.row][initial.col + difference].piece
+                print(f"  EP removing: {target.name if target else 'NOTHING'} at row={initial.row} col={initial.col + difference}")
                 self.squares[initial.row][initial.col + difference].piece = None
                 self.squares[final.row][final.col].piece = piece
             else:
+                print(f"  EP branch SKIPPED — calling check_promotion instead")
                 self.check_promotion(piece, final)
+        
+
 
         # King: castling rook move + clear all castling rights for that color
         if isinstance(piece, King):
@@ -682,7 +692,12 @@ class Board:
         # --- Restore origin ---
         self.zobrist ^= ZOBRIST_PIECES[(piece.__class__.__name__, piece.color, from_sq)]
         self.squares[ir][ic].piece = piece
-        self.squares[fr][fc].piece = captured
+        # For en passant, destination square must be empty after undo
+        # (captured pawn was on a different square, restored below)
+        if '_en_passant' in moved_pieces:
+            self.squares[fr][fc].piece = None
+        else:
+            self.squares[fr][fc].piece = captured
         piece.moved = moved_pieces.get(piece, prev_moved)
 
         # --- Castling ---
@@ -1007,6 +1022,29 @@ class Board:
                 # 🔹 Flip row: engine row 0 = bottom (a1), GUI row 0 = top (a8)
                 bit = 1 << ((7 - r) * 8 + c)
                 bitboards[idx] |= bit
+        #debug:
+        # ── Ghost pawn detector ───────────────────────────────────────────────
+    # After a double push, check that no pawn exists on the skipped square
+        if self.last_move is not None:
+            last_piece = self.squares[self.last_move.final.row][self.last_move.final.col].piece
+            if last_piece and last_piece.name == 'pawn':
+                ir = self.last_move.initial.row
+                fr = self.last_move.final.row
+                ic = self.last_move.initial.col
+                if abs(fr - ir) == 2:
+                    # Double push — check the skipped square
+                    skipped_row = (ir + fr) // 2
+                    skipped_col = ic
+                    skipped_piece = self.squares[skipped_row][skipped_col].piece
+                    if skipped_piece is not None:
+                        print(f"GHOST PAWN DETECTED on {skipped_row},{skipped_col} "
+                            f"after double push from {ir},{ic} to {fr},{ic}")
+                        print(f"  Ghost piece: {skipped_piece.name} {skipped_piece.color}")
+                        # Also check bitboard
+                        skipped_bit = 1 << ((7 - skipped_row) * 8 + skipped_col)
+                        for bb_idx in range(12):
+                            if bitboards[bb_idx] & skipped_bit:
+                                print(f"  Ghost in bitboard[{bb_idx}]!")
 
         # Side to move: 0 = white, 1 = black
         side = 0 if self.side_to_move == 'white' else 1

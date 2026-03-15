@@ -19,6 +19,10 @@ def find_best_move_cpp(gui_board, depth=5):
     
     # Convert GUI board to engine bitboards
     bitboards, side, castling, ep_file = gui_board.to_bitboards()
+    # Debug — print pawn bitboards
+    print(f"White pawns bitboard: {bin(bitboards[0])}")
+    print(f"Black pawns bitboard: {bin(bitboards[6])}")
+    print(f"Side to move: {side}")
 
     board = cpp_engine.Board()
     board.from_python(bitboards, side, castling, ep_file)

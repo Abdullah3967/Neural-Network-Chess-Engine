@@ -45,6 +45,64 @@ class MainPvAI:
         self.gui = Game()   # only use for draw functions
         self.gui.board = self.board
         self.dragger = self.gui.dragger
+    #     self.setup_ep_test()
+
+    #     pygame.time.set_timer(pygame.USEREVENT, 500)
+    
+    # def setup_ep_test(self):
+    #     from piece import Pawn, Rook, King, Bishop, Knight
+        
+    #     # Clear board
+    #     for r in range(8):
+    #         for c in range(8):
+    #             self.board.squares[r][c].piece = None
+        
+    #     # Kings
+    #     self.board.squares[0][6].piece = King('black')
+    #     self.board.squares[0][6].piece.moved = True
+    #     self.board.squares[7][6].piece = King('white')
+    #     self.board.squares[7][6].piece.moved = True
+        
+    #     # White pawns on c5 and e5 — ready to EP capture
+    #     self.board.squares[3][4].piece = Pawn('white')
+    #     self.board.squares[3][4].piece.moved = True
+    #     self.board.squares[3][2].piece = Pawn('white')
+    #     self.board.squares[3][2].piece.moved = True
+        
+    #     # Black pawn on d7 — will double push to d5
+    #     self.board.squares[1][3].piece = Pawn('black')
+    #     self.board.squares[1][3].piece.moved = False
+        
+    #     # Extra pieces — balanced, no mating threats
+    #     self.board.squares[7][0].piece = Rook('white')
+    #     self.board.squares[7][0].piece.moved = False
+    #     self.board.squares[7][1].piece = Bishop('white')
+    #     self.board.squares[7][1].piece.moved = False
+        
+    #     self.board.squares[0][0].piece = Bishop('black')
+    #     self.board.squares[0][0].piece.moved = False
+    #     self.board.squares[2][5].piece = Knight('black')
+    #     self.board.squares[2][5].piece.moved = True
+
+    #     self.board.squares[6][5].piece = Pawn('white')
+    #     self.board.squares[6][5].piece.moved = False
+    #     self.board.squares[1][1].piece = Pawn('black')
+    #     self.board.squares[1][1].piece.moved = False
+
+    #     # Disable castling
+    #     self.board.castling_rights = {
+    #         'white': {'K': False, 'Q': False},
+    #         'black': {'K': False, 'Q': False}
+    #     }
+        
+    #     self.board.white_king_pos = (7, 6)
+    #     self.board.black_king_pos = (0, 6)
+    #     self.board.side_to_move = 'black'
+    #     self.next_player = 'black'
+    #     self.board.en_passant_file = None
+        
+    #     print("EP test: black d7 pawn will double push, white c5/e5 pawns can EP capture")
+    #     print(f"Total pieces: 10")
 
     def run(self):
         clock = pygame.time.Clock()
@@ -66,7 +124,8 @@ class MainPvAI:
                 if event.type == pygame.QUIT:
                     pygame.quit()
                     sys.exit()
-
+    
+    
                 # -------------------
                 # HUMAN MOVE (white)
                 # -------------------
@@ -117,100 +176,114 @@ class MainPvAI:
                 # -------------------
                 elif event.type == pygame.USEREVENT and self.next_player == 'black' and not self.game_over:
                     print("AI is thinking...")
-                    # print(f"=== AI TURN {self.board.side_to_move} next={self.next_player} ===")
 
-                    
-                    #DEBUG
-                    # bbs, side, castling, ep_file = self.board.to_bitboards()
-                    # print(f"DEBUG: side={side} castling={castling:04b} ep_file={ep_file}")
-                    # # Print all 12 bitboards as hex
-                    # NAMES = ['WP','WN','WB','WR','WQ','WK','BP','BN','BB','BR','BQ','BK']
-                    # for i, bb in enumerate(bbs):
-                    #     if bb != 0:
-                    #         print(f"  {NAMES[i]}: {hex(bb)}")
-                    # import time
-                    # t0 = time.time()
-                    # #debug
-                    # print(f"Castling rights: {self.board.castling_rights}")
-                    # import ctypes
-                    # # quick key check - just print what position we're at
-                    # print(f"White pieces on board: ", end="")
-                    # for r in range(8):
-                    #     for c in range(8):
-                    #         p = self.board.squares[r][c].piece
-                    #         if p and p.color == 'white':
-                    #             print(f"{p.name}({chr(ord('a')+c)}{8-r})", end=" ")
-                    # print()
+                    # Print bitboards BEFORE search
+                    bbs_before, side_before, _, _ = self.board.to_bitboards()
+                    print(f"BITBOARDS BEFORE SEARCH (side={side_before}):")
+                    BB_NAMES = ['WP','WN','WB','WR','WQ','WK','BP','BN','BB','BR','BQ','BK']
+                    for i, bb in enumerate(bbs_before):
+                        if bb != 0:
+                            print(f"  {BB_NAMES[i]}: {bin(bb)}")
 
-                    #nn c++
-                    ai_move = find_best_move_cpp_nn(self.board,depth=5)
-                    # elapsed = time.time() - t0
-
-                    # source = "BOOK" if elapsed < 0.05 else "SEARCH"
-                    # print(f"Move source: {source} ({elapsed*1000:.0f}ms)")
+                    ai_move = find_best_move_cpp_nn(self.board, depth=5)
 
                     if ai_move:
                         init_r, init_c, fin_r, fin_c = ai_move
-                        from_sq = chr(ord('a') + fin_c) + str(8 - init_r)  
-                        to_sq   = chr(ord('a') + fin_c) + str(8 - fin_r)
-                        print(f"AI move: ({init_r},{init_c}) -> ({fin_r},{fin_c})")
 
-                        # Reconstruct GUI squares & piece using coordinates only
+                        file_letters = 'abcdefgh'
+                        from_sq_name = file_letters[init_c] + str(8 - init_r)
+                        to_sq_name   = file_letters[fin_c]  + str(8 - fin_r)
+
                         gui_initial_sq = self.board.squares[init_r][init_c]
                         gui_final_sq   = self.board.squares[fin_r][fin_c]
-                        gui_piece = gui_initial_sq.piece
+                        gui_piece      = gui_initial_sq.piece
+                        target_piece   = gui_final_sq.piece
 
-                        # Safety check
                         if gui_piece is None:
-                            print("Warning: GUI piece at expected source square missing — skipping AI move.")
+                            print(f"WARNING: No piece at {from_sq_name} — skipping AI move.")
                         else:
-                            # Apply move using GUI board objects
+                            piece_name = gui_piece.__class__.__name__
+                            if target_piece:
+                                target_name = target_piece.__class__.__name__
+                                print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} captures {target_name} ({target_piece.color}) on {to_sq_name}")
+                            else:
+                                print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} -> {to_sq_name}")
+
+                            print(f"BOARD BEFORE:")
+                            for r in range(8):
+                                for c in range(8):
+                                    p = self.board.squares[r][c].piece
+                                    if p:
+                                        sq_name = file_letters[c] + str(8 - r)
+                                        print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
+
                             move_obj = Move(gui_initial_sq, gui_final_sq)
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
-                            # Debug — print d-file after move
-                            print(f"After AI move ({init_r},{init_c})->({fin_r},{fin_c}):")
-                            for r in range(8):
-                                p = self.board.squares[r][3].piece  # col 3 = d-file
-                                if p:
-                                    print(f"  d-file row {r}: {p.name} {p.color} moved={p.moved}")
-                            # # DEBUG - print board state after AI move
-                            # print(f"After AI move: castling_rights={self.board.castling_rights}")
-                            # # Check rook positions after castling
-                            # if isinstance(gui_piece, King):
-                            #     print(f"King moved to ({fin_r},{fin_c})")
-                            #     for r in range(8):
-                            #         for c in range(8):
-                            #             p = self.board.squares[r][c].piece
-                            #             if p and p.__class__.__name__ == 'rook':
-                            #                 print(f"  Rook at ({r},{c})")
-                           
+                            total = sum(1 for r in range(8) for c in range(8) if self.board.squares[r][c].piece)
+                            bbs, _, _, _ = self.board.to_bitboards()
+                            bb_total = sum(bin(bb).count('1') for bb in bbs)
+                            if total != bb_total:
+                                print(f"BOARD MISMATCH: squares={total} bitboards={bb_total}")
+                                # Print all squares with pieces
+                                for r in range(8):
+                                    for c in range(8):
+                                        p = self.board.squares[r][c].piece
+                                        if p:
+                                            bit = 1 << ((7-r)*8+c)
+                                            found_in_bb = any(bbs[i] & bit for i in range(12))
+                                            if not found_in_bb:
+                                                print(f"  GHOST IN SQUARES: {p.name} {p.color} on {r},{c}")
 
-                            # Update en-passant (if needed)
+                            print(f"BOARD AFTER:")
+                            for r in range(8):
+                                for c in range(8):
+                                    p = self.board.squares[r][c].piece
+                                    if p:
+                                        sq_name = file_letters[c] + str(8 - r)
+                                        print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
+
+                            # Print bitboards AFTER move
+                            bbs_after, side_after, _, _ = self.board.to_bitboards()
+                            print(f"BITBOARDS AFTER MOVE (side={side_after}):")
+                            for i, bb in enumerate(bbs_after):
+                                if bb != 0:
+                                    print(f"  {BB_NAMES[i]}: {bin(bb)}")
+
+                            # Ghost pawn check — compare before and after
+                            wp_before = bin(bbs_before[0]).count('1')
+                            bp_before = bin(bbs_before[6]).count('1')
+                            wp_after  = bin(bbs_after[0]).count('1')
+                            bp_after  = bin(bbs_after[6]).count('1')
+                            
+                            if wp_after > wp_before:
+                                print(f"GHOST WHITE PAWN CREATED: {wp_before} -> {wp_after}")
+                            if bp_after > bp_before and captured is None:
+                                print(f"GHOST BLACK PAWN CREATED: {bp_before} -> {bp_after}")
+                            if wp_after < wp_before - (1 if captured and captured.color == 'white' else 0):
+                                print(f"WHITE PAWN DISAPPEARED: {wp_before} -> {wp_after}")
+
+                            print(f"Captured: {captured.__class__.__name__ if captured else 'none'}")
                             self.board.set_en_passant_true(gui_piece)
 
-                            # Optional cleanup
-                            try:
-                                gui_piece.clear_moves()
-                            except Exception:
-                                pass
+                        # Switch turn
+                        self.next_player = 'white'
+                        self.board.side_to_move = 'white'
 
-                            # 🔹 Switch turn
-                            self.next_player = 'white'
-                            self.board.side_to_move = 'white'  # Keep Python board in sync
+                        result = self.board.is_game_over()
+                        if result:
+                            self.game_over = True
+                            if result == "black_wins":
+                                print("Game Over! Black wins!")
+                            elif result == "white_wins":
+                                print("Game Over! White wins!")
+                            elif result == "stalemate":
+                                print("Game Over! Stalemate!")
+                            elif result == "draw_repetition":
+                                print("Game Over! Draw by threefold repetition!")
 
-                            # Check for game over
-                            result = self.board.is_game_over()
-                            if result:
-                                self.game_over = True
-                                if result == "black_wins":
-                                    print("Game Over! Black wins!")
-                                elif result == "white_wins":
-                                    print("Game Over! White wins!")
-                                elif result == "stalemate":
-                                    print("Game Over! Stalemate!")
-                                elif result == "draw_repetition":
-                                    print("Game Over! Draw by threefold repetition!")
-
+                    else:
+                        print("Black has no moves. Game over.")
+                        self.game_over = True
                     
 
 
