@@ -1214,8 +1214,8 @@ int quiescence_nn(Board &board, int alpha, int beta,
 
     return alpha;
 }
-
-int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZeroing) {
+int negamax_nn(Board &board, int depth, int alpha, int beta,bool lastMoveWasZeroing, int ply = 0, bool nullMoveAllowed = true){
+                
     g_stats.nodes++;
 
     // ── TT probe ─────────────────────────────────────────────────────────
@@ -1232,11 +1232,23 @@ int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZer
         if (tte.flag == TT_UPPER && tte.score < beta)  beta  = tte.score;
         if (alpha >= beta) return tte.score;
     }
-    // Always use TT best move for ordering if hash matches
-    if (tte.hash == hash) {
-        tt_move.from_sq = tte.from;
-        tt_move.to_sq   = tte.to;
+  // Always use TT best move for ordering if hash matches
+if (tte.hash == hash) {
+    Move candidate;
+    candidate.from_sq = tte.from;
+    candidate.to_sq   = tte.to;
+    
+    // Verify the TT move belongs to the current side
+    uint64_t own = (board.side == 0)
+        ? (board.bitboards[0]|board.bitboards[1]|board.bitboards[2]
+          |board.bitboards[3]|board.bitboards[4]|board.bitboards[5])
+        : (board.bitboards[6]|board.bitboards[7]|board.bitboards[8]
+          |board.bitboards[9]|board.bitboards[10]|board.bitboards[11]);
+    
+    if (own & (1ULL << candidate.from_sq)) {
+        tt_move = candidate;  // only use if it belongs to current side
     }
+}
 
     // ── TB probe ─────────────────────────────────────────────────────────
     if (TB_LARGEST > 0 && lastMoveWasZeroing) {
@@ -1257,6 +1269,22 @@ int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZer
         int blended = (nn * 6 + pst * 4) / 10;
         return quiescence_nn(board, alpha, beta, blended);
     }
+//    // ── Null Move Pruning ─────────────────────────────────────────────────
+bool in_check = board.in_check(board.side);
+if (nullMoveAllowed && !in_check && depth >= 3) {
+    board.side   ^= 1;
+    board.ep_file = -1;
+
+    int null_score = -negamax_nn(board, depth - 3, -beta, -beta + 1,
+                                  false, ply + 1, false);  // ← nullMoveAllowed=false
+
+    board.side ^= 1;
+
+    if (null_score >= beta) {
+        g_stats.beta_cuts++;
+        return beta;
+    }
+}
 
     int orig_alpha = alpha;
     int maxEval    = -1000000;
@@ -1294,7 +1322,7 @@ int negamax_nn(Board &board, int depth, int alpha, int beta, bool lastMoveWasZer
         if (board.side == 1 && (board.bitboards[6] & (1ULL << m.from_sq))) zeroing = true;
 
         Board::MoveInfo info = board.apply_move(m);
-        int eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing);
+        int eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing, ply + 1, true);
         board.undo_move(m, info);
 
         if (eval > maxEval) { maxEval = eval; bestMove = m; }
@@ -1470,7 +1498,7 @@ Move Board::search_nn(int max_depth) {
             if (side == 1 && (bitboards[6] & (1ULL << m.first.from_sq))) zeroing = true;
 
             MoveInfo info = apply_move(m.first);
-            int score = -negamax_nn(*this, iter_depth - 1, -iter_beta, -iter_alpha, zeroing);
+            int score = -negamax_nn(*this, iter_depth - 1, -iter_beta, -iter_alpha, zeroing, 1, true);
             undo_move(m.first, info);
 
             if (score > iterScore) {
@@ -1494,7 +1522,28 @@ Move Board::search_nn(int max_depth) {
     auto t1 = std::chrono::high_resolution_clock::now();
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     g_stats.print(ms);
-    return bestMove;
+    // ── Safety check — verify move belongs to side to move ───────────────
+uint64_t own = (side == 0)
+    ? (bitboards[0]|bitboards[1]|bitboards[2]
+      |bitboards[3]|bitboards[4]|bitboards[5])
+    : (bitboards[6]|bitboards[7]|bitboards[8]
+      |bitboards[9]|bitboards[10]|bitboards[11]);
+
+if (!(own & (1ULL << bestMove.from_sq))) {
+    std::cout << "ILLEGAL MOVE BLOCKED: from=" << bestMove.from_sq
+              << " to=" << bestMove.to_sq
+              << " side=" << side << "\n";
+    // Return first legal move instead
+    auto fallback = generate_moves_scored();
+    if (!fallback.empty()) {
+        std::cout << "Falling back to: " << fallback[0].first.from_sq 
+                  << "->" << fallback[0].first.to_sq << "\n";
+        return fallback[0].first;
+    }
+}
+return bestMove;
+    
+ 
 }
 
 void Board::set_startpos() {

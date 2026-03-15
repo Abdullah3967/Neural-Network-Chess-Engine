@@ -6,7 +6,7 @@ from move import Move
 import random
 import numpy as np
 import chess as chess
-import chess.syzygy
+
  
 # --------------------------
 # Zobrist hashing constants
@@ -724,165 +724,7 @@ class Board:
         self.last_move = prev_last
 
 
-    # def undo_move(self, piece, move, captured, prev_moved, prev_last, moved_pieces=None):
-    #     """
-    #     Undo what apply_move did. Uses moved_pieces dict to restore castling, en-passant, promotion.
-    #     Signature matches the older code so callers don't need to change.
-    #     """
-    #     if moved_pieces is None:
-    #         moved_pieces = {}
-
-    #     ir, ic = move.initial.row, move.initial.col
-    #     fr, fc = move.final.row, move.final.col
-
-    #     # ----------------------
-    #     # If there was a promotion, restore the original pawn object
-    #     # moved_pieces['_promotion'] = (orig_pawn, promoted_piece)
-    #     # ----------------------
-    #     if '_promotion' in moved_pieces:
-    #         orig_pawn, promoted_piece = moved_pieces['_promotion']
-    #         # if board currently has the promoted piece at final, replace it
-    #         if self.squares[fr][fc].piece is promoted_piece:
-    #             self.squares[fr][fc].piece = orig_pawn
-    #         # also ensure 'piece' variable refers to the original pawn for restoration below
-    #         piece = orig_pawn
-
-    #     # ----------------------
-    #     # Restore moving piece to initial square
-    #     # ----------------------
-    #     self.squares[ir][ic].piece = piece
-
-    #     # Restore final square to captured piece (may be None)
-    #     self.squares[fr][fc].piece = captured
-
-    #     # restore moved flag for the moving piece
-    #     try:
-    #         piece.moved = moved_pieces[piece] if (piece in moved_pieces) else prev_moved
-    #     except Exception:
-    #         piece.moved = prev_moved
-
-    #     # ----------------------
-    #     # Undo castling if recorded
-    #     # moved_pieces['_castling'] = (rook, (r_init_r, r_init_c), (r_final_r, r_final_c))
-    #     # ----------------------
-    #     if '_castling' in moved_pieces:
-    #         rook, (r_init_r, r_init_c), (r_final_r, r_final_c) = moved_pieces['_castling']
-    #         # if rook currently at final, clear it
-    #         if self.squares[r_final_r][r_final_c].piece is rook:
-    #             self.squares[r_final_r][r_final_c].piece = None
-    #         # put rook back to its original square
-    #         self.squares[r_init_r][r_init_c].piece = rook
-    #         # restore rook moved flag if we saved it
-    #         if rook in moved_pieces:
-    #             rook.moved = moved_pieces[rook]
-
-    #     # ----------------------
-    #     # Undo en-passant capture if recorded
-    #     # moved_pieces['_en_passant'] = (src_row, src_col, captured_piece)
-    #     # ----------------------
-    #     if '_en_passant' in moved_pieces:
-    #         src_r, src_c, cap_piece = moved_pieces['_en_passant']
-    #         self.squares[src_r][src_c].piece = cap_piece
-
-    #     # ----------------------
-    #     # Restore king cache if king moved
-    #     # ----------------------
-    #     if isinstance(piece, King):
-    #         if piece.color == 'white':
-    #             self.white_king_pos = (ir, ic)
-    #         else:
-    #             self.black_king_pos = (ir, ic)
-
-    #     # restore last_move
-    #     self.last_move = prev_last
-# def apply_move(self, piece, move):
-    #     """
-    #     Apply a move for search. Returns (captured, prev_moved, prev_last, moved_pieces).
-    #     moved_pieces is a dict storing extra metadata needed to undo:
-    #     - moved_pieces[piece] = prev_moved_flag
-    #     - optional keys: '_castling', '_en_passant', '_promotion'
-    #     """
-    #     # side to move flip
-    #     self.zobrist ^= ZOBRIST_SIDE
-
-    #     moved_pieces = {}
-    #     # save moved flag for moving piece
-    #     moved_pieces[piece] = piece.moved
-
-    #     # convenience coords
-    #     ir, ic = move.initial.row, move.initial.col
-    #     fr, fc = move.final.row, move.final.col
-
-    #     # what was on destination originally?
-    #     captured = self.squares[fr][fc].piece
-
-    #     # prev last move
-    #     prev_last = self.last_move
-
-    #     # ----------------------
-    #     # Castling: if king moves two files, move rook now and record it
-    #     # ----------------------
-    #     if isinstance(piece, King) and abs(fc - ic) == 2:
-    #         if fc < ic:
-    #             rook_col = 0
-    #             rook_dest_col = fc + 1
-    #         else:
-    #             rook_col = 7
-    #             rook_dest_col = fc - 1
-
-    #         rook = self.squares[ir][rook_col].piece
-    #         if isinstance(rook, Rook):
-    #             moved_pieces[rook] = rook.moved
-    #             moved_pieces['_castling'] = (rook, (ir, rook_col), (ir, rook_dest_col))
-    #             # move rook
-    #             self.squares[ir][rook_dest_col].piece = rook
-    #             self.squares[ir][rook_col].piece = None
-    #             rook.moved = True
-
-    #     # ----------------------
-    #     # En-passant capture (pawn moves diagonally to an empty square)
-    #     # If pawn moves diagonally and destination empty, captured pawn is behind the destination.
-    #     # ----------------------
-    #     if isinstance(piece, Pawn) and ic != fc and self.squares[fr][fc].isempty():
-    #         # captured pawn sits at (ir, fc)
-    #         ep_cap = self.squares[ir][fc].piece
-    #         moved_pieces['_en_passant'] = (ir, fc, ep_cap)
-    #         # remove it from board
-    #         self.squares[ir][fc].piece = None
-    #         # set captured variable so undo knows
-    #         captured = ep_cap
-
-    #     # ----------------------
-    #     # Place moving piece on final square and clear origin
-    #     # ----------------------
-    #     self.squares[fr][fc].piece = piece
-    #     self.squares[ir][ic].piece = None
-
-    #     # ----------------------
-    #     # Promotion -> auto-queen (record original pawn so undo can restore)
-    #     # ----------------------
-    #     if isinstance(piece, Pawn) and (fr == 0 or fr == 7):
-    #         promoted = Queen(piece.color)
-    #         moved_pieces['_promotion'] = (piece, promoted)
-    #         self.squares[fr][fc].piece = promoted
-    #         promoted.moved = True
-
-    #     # save prev_moved and prev_last for undo
-    #     prev_moved = piece.moved
-
-    #     # update king cache if king moved
-    #     if isinstance(piece, King):
-    #         if piece.color == 'white':
-    #             self.white_king_pos = (fr, fc)
-    #         else:
-    #             self.black_king_pos = (fr, fc)
-
-    #     # mark moved & update last_move
-    #     piece.moved = True
-    #     self.last_move = move
-
-    #     return captured, prev_moved, prev_last, moved_pieces
-
+    
 
     # ----------------------
     # Fast legality check for AI (apply/undo)
@@ -1022,103 +864,103 @@ class Board:
         piece.moves = moves
         return moves
     
-        # ----------------------
-    # Fast copy/clone for AI search
-    # ----------------------
-    def copy_from(self, other):
-        """
-        Deep copy the board state from another Board instance (GUI board) to this board.
-        Creates new Square and Piece objects to avoid shared references.
-        Correctly rebuilds Zobrist hash from scratch to match copied state.
-        """
-        # 1️⃣ Create fresh squares
-        self.squares = [[Square(r, c) for c in range(COLS)] for r in range(ROWS)]
+    #     # ----------------------
+    # # Fast copy/clone for AI search
+    # # ----------------------
+    # def copy_from(self, other):
+    #     """
+    #     Deep copy the board state from another Board instance (GUI board) to this board.
+    #     Creates new Square and Piece objects to avoid shared references.
+    #     Correctly rebuilds Zobrist hash from scratch to match copied state.
+    #     """
+    #     # 1️⃣ Create fresh squares
+    #     self.squares = [[Square(r, c) for c in range(COLS)] for r in range(ROWS)]
         
-        # 2️⃣ Reset king positions
-        self.white_king = None
-        self.black_king = None
-        self.white_king_pos = None
-        self.black_king_pos = None
+    #     # 2️⃣ Reset king positions
+    #     self.white_king = None
+    #     self.black_king = None
+    #     self.white_king_pos = None
+    #     self.black_king_pos = None
 
-        # 3️⃣ Copy last move
-        self.last_move = other.last_move
+    #     # 3️⃣ Copy last move
+    #     self.last_move = other.last_move
 
-        # 4️⃣ Copy pieces
-        for r in range(ROWS):
-            for c in range(COLS):
-                p = other.squares[r][c].piece
-                if p is None:
-                    continue
+    #     # 4️⃣ Copy pieces
+    #     for r in range(ROWS):
+    #         for c in range(COLS):
+    #             p = other.squares[r][c].piece
+    #             if p is None:
+    #                 continue
 
-                # New piece object
-                cls = type(p)
-                new_piece = cls(p.color)
-                new_piece.moved = p.moved
-                # Pawn en-passant flag
-                if isinstance(p, Pawn):
-                    new_piece.en_passant = getattr(p, 'en_passant', False)
+    #             # New piece object
+    #             cls = type(p)
+    #             new_piece = cls(p.color)
+    #             new_piece.moved = p.moved
+    #             # Pawn en-passant flag
+    #             if isinstance(p, Pawn):
+    #                 new_piece.en_passant = getattr(p, 'en_passant', False)
 
-                self.squares[r][c].piece = new_piece
+    #             self.squares[r][c].piece = new_piece
 
-                # Track kings
-                if isinstance(new_piece, King):
-                    if new_piece.color == 'white':
-                        self.white_king = new_piece
-                        self.white_king_pos = (r, c)
-                    else:
-                        self.black_king = new_piece
-                        self.black_king_pos = (r, c)
+    #             # Track kings
+    #             if isinstance(new_piece, King):
+    #                 if new_piece.color == 'white':
+    #                     self.white_king = new_piece
+    #                     self.white_king_pos = (r, c)
+    #                 else:
+    #                     self.black_king = new_piece
+    #                     self.black_king_pos = (r, c)
 
-        # 5️⃣ Copy castling rights
-        self.castling_rights = {
-            'white': other.castling_rights['white'].copy(),
-            'black': other.castling_rights['black'].copy()
-        }
+    #     # 5️⃣ Copy castling rights
+    #     self.castling_rights = {
+    #         'white': other.castling_rights['white'].copy(),
+    #         'black': other.castling_rights['black'].copy()
+    #     }
 
-        # 6️⃣ Copy en-passant file
-        self.en_passant_file = other.en_passant_file
+    #     # 6️⃣ Copy en-passant file
+    #     self.en_passant_file = other.en_passant_file
 
-        # 7️⃣ Recompute Zobrist hash from scratch
-        self.zobrist = 0
-        for r in range(ROWS):
-            for c in range(COLS):
-                p = self.squares[r][c].piece
-                if p:
-                    self.zobrist ^= ZOBRIST_PIECES[(p.__class__.__name__, p.color, r*8+c)]
+    #     # 7️⃣ Recompute Zobrist hash from scratch
+    #     self.zobrist = 0
+    #     for r in range(ROWS):
+    #         for c in range(COLS):
+    #             p = self.squares[r][c].piece
+    #             if p:
+    #                 self.zobrist ^= ZOBRIST_PIECES[(p.__class__.__name__, p.color, r*8+c)]
 
-        # Castling rights hashing
-        for color in ['white','black']:
-            for side in ['K','Q']:
-                if self.castling_rights[color][side]:
-                    self.zobrist ^= ZOBRIST_CASTLING[(color, side)]
+    #     # Castling rights hashing
+    #     for color in ['white','black']:
+    #         for side in ['K','Q']:
+    #             if self.castling_rights[color][side]:
+    #                 self.zobrist ^= ZOBRIST_CASTLING[(color, side)]
 
-        # En-passant file hashing
-        if self.en_passant_file is not None:
-            self.zobrist ^= ZOBRIST_EN_PASSANT[self.en_passant_file]
+    #     # En-passant file hashing
+    #     if self.en_passant_file is not None:
+    #         self.zobrist ^= ZOBRIST_EN_PASSANT[self.en_passant_file]
 
-        # Side to move hashing
-        # Assuming 'other.next_player' exists (white/black)
-        if getattr(other, 'next_player', 'white') == 'black':
-            self.zobrist ^= ZOBRIST_SIDE
+    #     # Side to move hashing
+    #     # Assuming 'other.next_player' exists (white/black)
+    #     if getattr(other, 'next_player', 'white') == 'black':
+    #         self.zobrist ^= ZOBRIST_SIDE
 
-        # Optional: sanity check for debugging (remove in production)
-        # self.integrity_check()
+    #     # Optional: sanity check for debugging (remove in production)
+    #     # self.integrity_check()
 
-    # Optional debugging method
-    def integrity_check(self):
-        """
-        Ensure no piece appears twice (especially pawns).
-        Raises Exception if duplicate found.
-        """
-        seen = set()
-        for r in range(ROWS):
-            for c in range(COLS):
-                p = self.squares[r][c].piece
-                if p is not None:
-                    pid = id(p)
-                    if pid in seen:
-                        raise Exception(f"Duplicate piece detected at {r},{c}")
-                    seen.add(pid)
+    # # Optional debugging method
+    # def integrity_check(self):
+    #     """
+    #     Ensure no piece appears twice (especially pawns).
+    #     Raises Exception if duplicate found.
+    #     """
+    #     seen = set()
+    #     for r in range(ROWS):
+    #         for c in range(COLS):
+    #             p = self.squares[r][c].piece
+    #             if p is not None:
+    #                 pid = id(p)
+    #                 if pid in seen:
+    #                     raise Exception(f"Duplicate piece detected at {r},{c}")
+    #                 seen.add(pid)
 
 
     def to_bitboards(self):

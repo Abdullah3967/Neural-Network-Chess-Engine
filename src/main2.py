@@ -6,20 +6,21 @@ from constants import *
 from board2 import Board as Board2  # fast board with move logic added
 from square import Square
 from move import Move
-from ai import find_best_move
+
 from game import Game  # only for GUI
-from ai import find_best_move_cpp
+
 from board2 import decode_bitboards
-from nn_ai import find_best_move
+
 import os
 import sys
 from piece import *
 
-# Ensure the folder with onnxruntime.dll is in PATH before importing cpp_engine
-dll_path = r"C:\Users\Moham\Downloads\Chess AI\src\cppengine"
-os.environ['PATH'] = dll_path + os.pathsep + os.environ['PATH']
+# ── Add cppengine to Python module search path ────────────────────────────────
+cppengine_path = r"C:\Users\Moham\Downloads\Chess AI\src\cppengine"
+sys.path.insert(0, cppengine_path)
+os.environ['PATH'] = cppengine_path + os.pathsep + os.environ['PATH']
 
-import cpp_engine  # now should load properly
+import cpp_engine  # now should load properlyy
 from ai import find_best_move_cpp_nn
 
 cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\M11.2.bin")
@@ -166,6 +167,12 @@ class MainPvAI:
                             # Apply move using GUI board objects
                             move_obj = Move(gui_initial_sq, gui_final_sq)
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
+                            # Debug — print d-file after move
+                            print(f"After AI move ({init_r},{init_c})->({fin_r},{fin_c}):")
+                            for r in range(8):
+                                p = self.board.squares[r][3].piece  # col 3 = d-file
+                                if p:
+                                    print(f"  d-file row {r}: {p.name} {p.color} moved={p.moved}")
                             # # DEBUG - print board state after AI move
                             # print(f"After AI move: castling_rights={self.board.castling_rights}")
                             # # Check rook positions after castling
