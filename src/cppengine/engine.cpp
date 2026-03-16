@@ -14,13 +14,16 @@
 #include <cstdint>
 #include <array>
 #include <onnxruntime_cxx_api.h>
-#include <array>
+
 #include <vector>
 #include <memory>  
 #include "polyglot_keys.h"
 #include <fstream>
 #include <random>
 #include <chrono>
+#include <atomic>
+
+
 #define TB_NO_THREADS    
 #define TB_NO_HW_POP   
 inline int pop_lsb(uint64_t &bb);
@@ -115,6 +118,33 @@ struct SearchStats {
 };
 static SearchStats g_stats;
 
+struct OnnxStats {
+    uint64_t calls = 0;
+    double prep_ms = 0.0;
+    double run_ms  = 0.0;
+
+    void reset() {
+        calls = 0;
+        prep_ms = 0.0;
+        run_ms = 0.0;
+    }
+
+    void print() const {
+        std::cout << "=== ONNX STATS ===\n";
+        std::cout << "  eval calls     : " << calls << "\n";
+        std::cout << "  prep time (ms) : " << prep_ms << "\n";
+        std::cout << "  run time (ms)  : " << run_ms << "\n";
+        std::cout << "  total nn ms    : " << (prep_ms + run_ms) << "\n";
+        if (calls > 0) {
+            std::cout << "  avg prep (us)  : " << (prep_ms * 1000.0 / calls) << "\n";
+            std::cout << "  avg run  (us)  : " << (run_ms * 1000.0 / calls) << "\n";
+            std::cout << "  avg total(us)  : " << ((prep_ms + run_ms) * 1000.0 / calls) << "\n";
+        }
+    }
+};
+
+static OnnxStats g_onnx_stats;
+
 // -----------------------------
 // Lazy ONNX runtime accessors
 // -----------------------------
@@ -122,24 +152,42 @@ static Ort::Env& get_env() {
     static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "ChessNN");
     return env;
 }
+
 static std::mt19937_64 rng(std::random_device{}());
+
+static Ort::SessionOptions& get_session_options() {
+    static Ort::SessionOptions session_options = [] {
+        Ort::SessionOptions opts;
+        opts.SetIntraOpNumThreads(1);
+        opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        return opts;
+    }();
+    return session_options;
+}
 
 static Ort::Session& get_session() {
     static std::unique_ptr<Ort::Session> session;
 
     if (!session) {
-        Ort::SessionOptions session_options;
-        session_options.SetIntraOpNumThreads(1);
-        session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-
         session = std::make_unique<Ort::Session>(
             get_env(),
             L"C:\\Users\\Moham\\Downloads\\Chess AI\\src\\cppengine\\eval.onnx",
-            session_options
+            get_session_options()
         );
     }
 
     return *session;
+}
+
+static Ort::MemoryInfo& get_memory_info() {
+    static Ort::MemoryInfo memory_info =
+        Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    return memory_info;
+}
+
+static Ort::RunOptions& get_run_options() {
+    static Ort::RunOptions run_options{nullptr};
+    return run_options;
 }
 std::vector<PolyBookEntry> poly_book;
 
@@ -949,6 +997,236 @@ if (!king_in_check) {
 
     return legal;
 }
+std::vector<std::pair<Move,int>> Board::generate_tactical_moves_scored() {
+    std::vector<std::pair<Move,int>> tactical;
+
+    int base = side == 0 ? 0 : 6;
+    uint64_t pawns   = bitboards[0 + base];
+    uint64_t knights = bitboards[1 + base];
+    uint64_t bishops = bitboards[2 + base];
+    uint64_t rooks   = bitboards[3 + base];
+    uint64_t queens  = bitboards[4 + base];
+    uint64_t king    = bitboards[5 + base];
+
+    uint64_t all_pieces = 0;
+    for (int i = 0; i < 12; ++i) all_pieces |= bitboards[i];
+
+    uint64_t own_pieces = 0;
+    for (int i = base; i < base + 6; ++i) own_pieces |= bitboards[i];
+
+    uint64_t opp_pieces = all_pieces & ~own_pieces;
+    uint64_t opp_king_bb = (side == 0) ? bitboards[11] : bitboards[5];
+
+    bool king_in_check = in_check(side);
+
+    auto score_tactical_move = [&](int from_sq, int to_sq, bool is_ep = false, bool is_promo = false) -> int {
+        int attacker_type = -1;
+        int victim_type = -1;
+
+        for (int i = 0; i < 12; ++i) {
+            if (bitboards[i] & (1ULL << from_sq)) attacker_type = i;
+            if (!is_ep && (bitboards[i] & (1ULL << to_sq))) victim_type = i;
+        }
+
+        int score = 0;
+        if (attacker_type != -1 && victim_type != -1) {
+            score = mvv_lva_score(attacker_type, victim_type);
+        }
+
+        if (is_ep) score += 1000;
+        if (is_promo) score += 2000;
+
+        return score;
+    };
+
+    int king_sq;
+#ifdef _MSC_VER
+    _BitScanForward64((unsigned long*)&king_sq, king);
+#else
+    king_sq = __builtin_ctzll(king);
+#endif
+
+    uint64_t sensitive = 0ULL;
+
+    const int ORTH_DIRS[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    const int DIAG_DIRS[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+
+    auto add_ray = [&](int dr,int dc){
+        int r = bit_to_row(king_sq), c = bit_to_col(king_sq);
+        r += dr; c += dc;
+        while (r >= 0 && r < 8 && c >= 0 && c < 8) {
+            int sq = r * 8 + c;
+            if (all_pieces & (1ULL << sq)) {
+                sensitive |= (1ULL << sq);
+                break;
+            }
+            r += dr; c += dc;
+        }
+    };
+
+    for (auto &d : ORTH_DIRS) add_ray(d[0], d[1]);
+    for (auto &d : DIAG_DIRS) add_ray(d[0], d[1]);
+
+    auto try_tactical_move = [&](int from, int to, int score) {
+        if (!king_in_check && !(sensitive & (1ULL << from))) {
+            tactical.push_back({Move{from, to}, score});
+        } else {
+            Move m{from, to};
+            MoveInfo info = apply_move(m);
+            if (!in_check(side ^ 1)) {
+                tactical.push_back({m, score});
+            }
+            undo_move(m, info);
+        }
+    };
+
+    // -------------------------
+    // Pawns: captures, ep, promotions
+    // -------------------------
+    uint64_t temp = pawns;
+    while (temp) {
+        int sq = pop_lsb(temp);
+        int r = bit_to_row(sq);
+        int c = bit_to_col(sq);
+
+        // Diagonal captures and EP
+        for (int dc = -1; dc <= 1; dc += 2) {
+            int tr = r + (side == 0 ? 1 : -1);
+            int tc = c + dc;
+            if (tr < 0 || tr >= 8 || tc < 0 || tc >= 8) continue;
+
+            int to = tr * 8 + tc;
+            bool is_capture = (opp_pieces & (1ULL << to)) != 0;
+            bool is_ep = (ep_file == tc && tr == (side == 0 ? 5 : 2));
+
+            if (is_capture || is_ep) {
+                bool is_promo = (side == 0 ? (tr == 7) : (tr == 0));
+                if (!(opp_king_bb & (1ULL << to))) {
+                    int score = score_tactical_move(sq, to, is_ep, is_promo);
+                    try_tactical_move(sq, to, score);
+                }
+            }
+        }
+
+        // Quiet promotion pushes
+        int fwd = sq + (side == 0 ? 8 : -8);
+        if (fwd >= 0 && fwd < 64 && !(all_pieces & (1ULL << fwd))) {
+            int tr = bit_to_row(fwd);
+            bool is_promo = (side == 0 ? (tr == 7) : (tr == 0));
+            if (is_promo) {
+                int score = score_tactical_move(sq, fwd, false, true);
+                try_tactical_move(sq, fwd, score);
+            }
+        }
+    }
+
+    // -------------------------
+    // Knights: captures only
+    // -------------------------
+    const int KN[8][2] = {
+        {-2,-1},{-2,1},{-1,-2},{-1,2},
+        {1,-2},{1,2},{2,-1},{2,1}
+    };
+
+    temp = knights;
+    while (temp) {
+        int sq = pop_lsb(temp);
+        int r = bit_to_row(sq), c = bit_to_col(sq);
+
+        for (auto &o : KN) {
+            int tr = r + o[0], tc = c + o[1];
+            if (tr < 0 || tr >= 8 || tc < 0 || tc >= 8) continue;
+
+            int to = tr * 8 + tc;
+            if ((opp_pieces & (1ULL << to)) && !(opp_king_bb & (1ULL << to))) {
+                int score = score_tactical_move(sq, to);
+                try_tactical_move(sq, to, score);
+            }
+        }
+    }
+
+    // -------------------------
+    // King: captures only
+    // -------------------------
+    const int KDIR[8][2] = {
+        {-1,-1},{-1,0},{-1,1},
+        {0,-1},        {0,1},
+        {1,-1},{1,0},{1,1}
+    };
+
+    temp = king;
+    while (temp) {
+        int sq = pop_lsb(temp);
+        int r = bit_to_row(sq), c = bit_to_col(sq);
+
+        for (auto &o : KDIR) {
+            int tr = r + o[0], tc = c + o[1];
+            if (tr < 0 || tr >= 8 || tc < 0 || tc >= 8) continue;
+
+            int to = tr * 8 + tc;
+            if ((opp_pieces & (1ULL << to)) &&
+                !(own_pieces & (1ULL << to)) &&
+                !(opp_king_bb & (1ULL << to))) {
+                Move m{sq, to};
+                MoveInfo info = apply_move(m);
+                if (!in_check(side ^ 1)) {
+                    tactical.push_back({m, score_tactical_move(sq, to)});
+                }
+                undo_move(m, info);
+            }
+        }
+    }
+
+    // -------------------------
+    // Sliding pieces: captures only
+    // -------------------------
+    auto gen_tactical_slides = [&](uint64_t bb, const int* dirs) {
+        uint64_t t = bb;
+        while (t) {
+            int sq = pop_lsb(t);
+            int r = bit_to_row(sq), c = bit_to_col(sq);
+
+            for (int i = 0; i < 8; i += 2) {
+                int dr = dirs[i], dc = dirs[i + 1];
+                int rr = r + dr, cc = c + dc;
+
+                while (rr >= 0 && rr < 8 && cc >= 0 && cc < 8) {
+                    int to = rr * 8 + cc;
+                    uint64_t mask = (1ULL << to);
+
+                    if (own_pieces & mask) break;
+
+                    if (opp_king_bb & mask) break;
+
+                    if (opp_pieces & mask) {
+                        int score = score_tactical_move(sq, to);
+                        try_tactical_move(sq, to, score);
+                        break;
+                    }
+
+                    // quiet square -> continue ray, but do not emit move
+                    rr += dr;
+                    cc += dc;
+                }
+            }
+        }
+    };
+
+    const int DIAG[8] = {-1,-1,-1,1,1,-1,1,1};
+    const int ORTH[8] = {-1,0,1,0,0,-1,0,1};
+
+    gen_tactical_slides(bishops, DIAG);
+    gen_tactical_slides(rooks, ORTH);
+    gen_tactical_slides(queens, ORTH);
+    gen_tactical_slides(queens, DIAG);
+
+    std::sort(tactical.begin(), tactical.end(),
+              [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
+                  return a.second > b.second;
+              });
+
+    return tactical;
+}
 
 
 // -----------------------------
@@ -1121,55 +1399,74 @@ Move Board::search_iterative(int max_depth) {
 float Board::evaluate_onnx() const {
     auto& session = get_session();
 
-    // Board tensor: 12*64 = 768 floats
-    std::vector<float> board_tensor(12 * 64, 0.0f);
+    static constexpr std::array<int64_t, 2> board_shape{1, 768};
+    static constexpr std::array<int64_t, 2> stm_shape{1, 1};
+    static constexpr std::array<const char*, 2> input_names{"board", "stm"};
+    static constexpr std::array<const char*, 1> output_names{"eval"};
+
+    auto prep_start = std::chrono::high_resolution_clock::now();
+
+    // Fixed-size stack buffers instead of heap vectors
+    std::array<float, 768> board_tensor{};
+    std::array<float, 1> stm_tensor_val{};
+
+    // Fill only occupied squares using bit scans
     for (int piece = 0; piece < 12; ++piece) {
         uint64_t bb = bitboards[piece];
-        for (int sq = 0; sq < 64; ++sq) {
-            board_tensor[piece * 64 + sq] = (bb & (1ULL << sq)) ? 1.0f : 0.0f;
+        while (bb) {
+            int sq;
+#ifdef _MSC_VER
+            unsigned long idx;
+            _BitScanForward64(&idx, bb);
+            sq = static_cast<int>(idx);
+#else
+            sq = __builtin_ctzll(bb);
+#endif
+            board_tensor[piece * 64 + sq] = 1.0f;
+            bb &= (bb - 1);
         }
     }
 
-    // Side-to-move tensor: 1 float
-    float stm_tensor_val = (side == 0) ? 1.0f : 0.0f;
+    stm_tensor_val[0] = (side == 0) ? 1.0f : 0.0f;
 
-    // Ort::Value tensors
-    Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-
-    std::array<int64_t, 2> board_shape{1, 768};
     Ort::Value board_tensor_ort = Ort::Value::CreateTensor<float>(
-        memory_info,
+        get_memory_info(),
         board_tensor.data(),
         board_tensor.size(),
         board_shape.data(),
         board_shape.size()
     );
 
-    std::array<int64_t, 2> stm_shape{1, 1};
     Ort::Value stm_tensor_ort = Ort::Value::CreateTensor<float>(
-        memory_info,
-        &stm_tensor_val,
-        1,
+        get_memory_info(),
+        stm_tensor_val.data(),
+        stm_tensor_val.size(),
         stm_shape.data(),
         stm_shape.size()
     );
 
-    // Move Ort::Values into vector to avoid copying
-    std::vector<Ort::Value> input_tensors;
-    input_tensors.push_back(std::move(board_tensor_ort));
-    input_tensors.push_back(std::move(stm_tensor_ort));
+    std::array<Ort::Value, 2> input_tensors{
+        std::move(board_tensor_ort),
+        std::move(stm_tensor_ort)
+    };
 
-    const char* input_names[]  = {"board", "stm"};
-    const char* output_names[] = {"eval"};
+    auto prep_end = std::chrono::high_resolution_clock::now();
+    auto run_start = prep_end;
 
     auto output_tensors = session.Run(
-        Ort::RunOptions{nullptr},
-        input_names,
+        get_run_options(),
+        input_names.data(),
         input_tensors.data(),
         input_tensors.size(),
-        output_names,
-        1
+        output_names.data(),
+        output_names.size()
     );
+
+    auto run_end = std::chrono::high_resolution_clock::now();
+
+    g_onnx_stats.calls++;
+    g_onnx_stats.prep_ms += std::chrono::duration<double, std::milli>(prep_end - prep_start).count();
+    g_onnx_stats.run_ms  += std::chrono::duration<double, std::milli>(run_end - run_start).count();
 
     float* out_ptr = output_tensors.front().GetTensorMutableData<float>();
     return *out_ptr;
@@ -1211,6 +1508,17 @@ int quiescence_nn(Board &board, int alpha, int beta,
             board.undo_move(m, info);
         }
     }
+//     auto moves_scored = board.generate_tactical_moves_scored();
+// for (auto &m_pair : moves_scored) {
+//     Move &m = m_pair.first;
+//     Board::MoveInfo info = board.apply_move(m);
+
+//     int score = -quiescence_nn(board, -beta, -alpha, -999999, qs_depth - 1);
+//     board.undo_move(m, info);
+
+//     if (score >= beta) return beta;
+//     if (score > alpha) alpha = score;
+// }
 
     return alpha;
 }
@@ -1357,6 +1665,7 @@ Move Board::search_nn(int max_depth) {
     tt_generation++;
     init_zobrist();
     g_stats.reset();
+    g_onnx_stats.reset();
     auto t0 = std::chrono::high_resolution_clock::now();
 
     // ── 1. Opening book ───────────────────────────────────────────────────
@@ -1404,16 +1713,12 @@ Move Board::search_nn(int max_depth) {
     }
 
     // ── 2. TB root probe ──────────────────────────────────────────────────
-   if (TB_LARGEST > 0) {
-    uint64_t all = bitboards[0]|bitboards[1]|bitboards[2]|bitboards[3]
-                  |bitboards[4]|bitboards[5]|bitboards[6]|bitboards[7]
-                  |bitboards[8]|bitboards[9]|bitboards[10]|bitboards[11];
+    if (TB_LARGEST > 0) {
+        uint64_t all = bitboards[0]|bitboards[1]|bitboards[2]|bitboards[3]
+                      |bitboards[4]|bitboards[5]|bitboards[6]|bitboards[7]
+                      |bitboards[8]|bitboards[9]|bitboards[10]|bitboards[11];
 
-    std::cout << "TB check: pieces=" << popcount64(all) 
-              << " TB_LARGEST=" << TB_LARGEST << "\n";
-
-    if (popcount64(all) <= (int)TB_LARGEST) {
-        std::cout << "TB probing this position...\n";
+        if (popcount64(all) <= (int)TB_LARGEST) {
             uint64_t white   = bitboards[0]|bitboards[1]|bitboards[2]
                              |bitboards[3]|bitboards[4]|bitboards[5];
             uint64_t black   = bitboards[6]|bitboards[7]|bitboards[8]
@@ -1456,17 +1761,22 @@ Move Board::search_nn(int max_depth) {
     Move bestMove{0, 0};
     int  bestScore = -1000000;
 
+    // Get legal moves once for validation
+    auto root_legal = generate_moves_scored();
+    if (root_legal.empty()) return Move{0, 0};
+    bestMove = root_legal[0].first;  // safe default
+
     for (int iter_depth = 1; iter_depth <= max_depth; iter_depth++) {
 
-        // Get root moves and apply TT ordering from previous iteration
         auto moves = generate_moves_scored();
         if (moves.empty()) return Move{0, 0};
 
+        // ── TT root move ordering ─────────────────────────────────────────
         uint64_t root_hash = compute_hash(*this);
         int      root_idx  = root_hash & (TT_SIZE - 1);
         TTEntry& root_tte  = tt[root_idx];
         if (root_tte.hash == root_hash &&
-    root_tte.generation == tt_generation) {
+            root_tte.generation == tt_generation) {
             for (auto& mp : moves) {
                 if (mp.first.from_sq == (int)root_tte.from &&
                     mp.first.to_sq   == (int)root_tte.to) {
@@ -1475,15 +1785,15 @@ Move Board::search_nn(int max_depth) {
                 }
             }
         }
+
         std::sort(moves.begin(), moves.end(),
                   [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
                       return a.second > b.second;
                   });
 
-        // Root alpha-beta — critical: use proper window, not just pick best score
         int  iter_alpha = -1000000;
         int  iter_beta  =  1000000;
-        Move iterBest   = moves[0].first;
+        Move iterBest   = moves[0].first;  // ← after sort, guaranteed legal
         int  iterScore  = -1000000;
 
         for (auto& m : moves) {
@@ -1505,11 +1815,25 @@ Move Board::search_nn(int max_depth) {
                 iterScore = score;
                 iterBest  = m.first;
             }
-            if (score > iter_alpha) iter_alpha = score;  // tighten window
+            if (score > iter_alpha) iter_alpha = score;
         }
 
-        // Commit this iteration's result — always safe because
-        // iter_depth is fully searched before we update bestMove
+        // ── Check 1: verify iterBest is in legal move list ────────────────
+        bool found_in_legal = false;
+        for (auto& mp : moves) {
+            if (mp.first.from_sq == iterBest.from_sq &&
+                mp.first.to_sq   == iterBest.to_sq) {
+                found_in_legal = true;
+                break;
+            }
+        }
+        if (!found_in_legal) {
+            std::cout << "ILLEGAL ITER BEST BLOCKED depth=" << iter_depth
+                      << " from=" << iterBest.from_sq
+                      << " to=" << iterBest.to_sq << "\n";
+            iterBest = moves[0].first;  // fallback to first legal
+        }
+
         bestMove  = iterBest;
         bestScore = iterScore;
 
@@ -1522,29 +1846,35 @@ Move Board::search_nn(int max_depth) {
     auto t1 = std::chrono::high_resolution_clock::now();
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     g_stats.print(ms);
-    // ── Safety check — verify move belongs to side to move ───────────────
-uint64_t own = (side == 0)
-    ? (bitboards[0]|bitboards[1]|bitboards[2]
-      |bitboards[3]|bitboards[4]|bitboards[5])
-    : (bitboards[6]|bitboards[7]|bitboards[8]
-      |bitboards[9]|bitboards[10]|bitboards[11]);
+    g_onnx_stats.print();
 
-if (!(own & (1ULL << bestMove.from_sq))) {
-    std::cout << "ILLEGAL MOVE BLOCKED: from=" << bestMove.from_sq
-              << " to=" << bestMove.to_sq
-              << " side=" << side << "\n";
-    // Return first legal move instead
-    auto fallback = generate_moves_scored();
-    if (!fallback.empty()) {
-        std::cout << "Falling back to: " << fallback[0].first.from_sq 
-                  << "->" << fallback[0].first.to_sq << "\n";
-        return fallback[0].first;
+    // ── Check 2: final validation against legal move list ─────────────────
+    auto final_legal = generate_moves_scored();
+    bool final_valid = false;
+    for (auto& mp : final_legal) {
+        if (mp.first.from_sq == bestMove.from_sq &&
+            mp.first.to_sq   == bestMove.to_sq) {
+            final_valid = true;
+            break;
+        }
     }
+    if (!final_valid) {
+        std::cout << "FINAL MOVE ILLEGAL BLOCKED: from=" << bestMove.from_sq
+                  << " to=" << bestMove.to_sq
+                  << " side=" << side << "\n";
+        if (!final_legal.empty()) {
+            std::cout << "Falling back to: " << final_legal[0].first.from_sq
+                      << "->" << final_legal[0].first.to_sq << "\n";
+            return final_legal[0].first;
+        }
+    }
+
+    return bestMove;
 }
-return bestMove;
-    
+
+
  
-}
+
 
 void Board::set_startpos() {
     bitboards = {
