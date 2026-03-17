@@ -1,4 +1,4 @@
-# make_shards.py — your machine (9 engines, depth 8)
+
 import chess.pgn
 import chess.engine
 import torch

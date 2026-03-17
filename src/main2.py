@@ -177,13 +177,13 @@ class MainPvAI:
                 elif event.type == pygame.USEREVENT and self.next_player == 'black' and not self.game_over:
                     print("AI is thinking...")
 
-                    # Print bitboards BEFORE search
-                    bbs_before, side_before, _, _ = self.board.to_bitboards()
-                    print(f"BITBOARDS BEFORE SEARCH (side={side_before}):")
-                    BB_NAMES = ['WP','WN','WB','WR','WQ','WK','BP','BN','BB','BR','BQ','BK']
-                    for i, bb in enumerate(bbs_before):
-                        if bb != 0:
-                            print(f"  {BB_NAMES[i]}: {bin(bb)}")
+                    # # Print bitboards BEFORE search
+                    # bbs_before, side_before, _, _ = self.board.to_bitboards()
+                    # print(f"BITBOARDS BEFORE SEARCH (side={side_before}):")
+                    # BB_NAMES = ['WP','WN','WB','WR','WQ','WK','BP','BN','BB','BR','BQ','BK']
+                    # for i, bb in enumerate(bbs_before):
+                    #     if bb != 0:
+                    #         print(f"  {BB_NAMES[i]}: {bin(bb)}")
 
                     ai_move = find_best_move_cpp_nn(self.board, depth=5)
 
@@ -205,64 +205,64 @@ class MainPvAI:
                             piece_name = gui_piece.__class__.__name__
                             if target_piece:
                                 target_name = target_piece.__class__.__name__
-                                print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} captures {target_name} ({target_piece.color}) on {to_sq_name}")
-                            else:
-                                print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} -> {to_sq_name}")
+                            #     print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} captures {target_name} ({target_piece.color}) on {to_sq_name}")
+                            # else:
+                            #     print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} -> {to_sq_name}")
 
-                            print(f"BOARD BEFORE:")
-                            for r in range(8):
-                                for c in range(8):
-                                    p = self.board.squares[r][c].piece
-                                    if p:
-                                        sq_name = file_letters[c] + str(8 - r)
-                                        print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
+                            # print(f"BOARD BEFORE:")
+                            # for r in range(8):
+                            #     for c in range(8):
+                            #         p = self.board.squares[r][c].piece
+                            #         if p:
+                            #             sq_name = file_letters[c] + str(8 - r)
+                            #             print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
 
                             move_obj = Move(gui_initial_sq, gui_final_sq)
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
-                            total = sum(1 for r in range(8) for c in range(8) if self.board.squares[r][c].piece)
-                            bbs, _, _, _ = self.board.to_bitboards()
-                            bb_total = sum(bin(bb).count('1') for bb in bbs)
-                            if total != bb_total:
-                                print(f"BOARD MISMATCH: squares={total} bitboards={bb_total}")
-                                # Print all squares with pieces
-                                for r in range(8):
-                                    for c in range(8):
-                                        p = self.board.squares[r][c].piece
-                                        if p:
-                                            bit = 1 << ((7-r)*8+c)
-                                            found_in_bb = any(bbs[i] & bit for i in range(12))
-                                            if not found_in_bb:
-                                                print(f"  GHOST IN SQUARES: {p.name} {p.color} on {r},{c}")
+                            # total = sum(1 for r in range(8) for c in range(8) if self.board.squares[r][c].piece)
+                            # bbs, _, _, _ = self.board.to_bitboards()
+                            # bb_total = sum(bin(bb).count('1') for bb in bbs)
+                            # if total != bb_total:
+                            #     #print(f"BOARD MISMATCH: squares={total} bitboards={bb_total}")
+                            #     # Print all squares with pieces
+                            #     for r in range(8):
+                            #         for c in range(8):
+                            #             p = self.board.squares[r][c].piece
+                            #             if p:
+                            #                 bit = 1 << ((7-r)*8+c)
+                            #                 found_in_bb = any(bbs[i] & bit for i in range(12))
+                            #                 if not found_in_bb:
+                            #                     print(f"  GHOST IN SQUARES: {p.name} {p.color} on {r},{c}")
 
-                            print(f"BOARD AFTER:")
-                            for r in range(8):
-                                for c in range(8):
-                                    p = self.board.squares[r][c].piece
-                                    if p:
-                                        sq_name = file_letters[c] + str(8 - r)
-                                        print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
+                            # print(f"BOARD AFTER:")
+                            # for r in range(8):
+                            #     for c in range(8):
+                            #         p = self.board.squares[r][c].piece
+                            #         if p:
+                            #             sq_name = file_letters[c] + str(8 - r)
+                            #             print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
 
-                            # Print bitboards AFTER move
-                            bbs_after, side_after, _, _ = self.board.to_bitboards()
-                            print(f"BITBOARDS AFTER MOVE (side={side_after}):")
-                            for i, bb in enumerate(bbs_after):
-                                if bb != 0:
-                                    print(f"  {BB_NAMES[i]}: {bin(bb)}")
+                            # # Print bitboards AFTER move
+                            # bbs_after, side_after, _, _ = self.board.to_bitboards()
+                            # print(f"BITBOARDS AFTER MOVE (side={side_after}):")
+                            # for i, bb in enumerate(bbs_after):
+                            #     if bb != 0:
+                            #         print(f"  {BB_NAMES[i]}: {bin(bb)}")
 
-                            # Ghost pawn check — compare before and after
-                            wp_before = bin(bbs_before[0]).count('1')
-                            bp_before = bin(bbs_before[6]).count('1')
-                            wp_after  = bin(bbs_after[0]).count('1')
-                            bp_after  = bin(bbs_after[6]).count('1')
+                            # # Ghost pawn check — compare before and after
+                            # wp_before = bin(bbs_before[0]).count('1')
+                            # bp_before = bin(bbs_before[6]).count('1')
+                            # wp_after  = bin(bbs_after[0]).count('1')
+                            # bp_after  = bin(bbs_after[6]).count('1')
                             
-                            if wp_after > wp_before:
-                                print(f"GHOST WHITE PAWN CREATED: {wp_before} -> {wp_after}")
-                            if bp_after > bp_before and captured is None:
-                                print(f"GHOST BLACK PAWN CREATED: {bp_before} -> {bp_after}")
-                            if wp_after < wp_before - (1 if captured and captured.color == 'white' else 0):
-                                print(f"WHITE PAWN DISAPPEARED: {wp_before} -> {wp_after}")
+                            # if wp_after > wp_before:
+                            #     print(f"GHOST WHITE PAWN CREATED: {wp_before} -> {wp_after}")
+                            # if bp_after > bp_before and captured is None:
+                            #     print(f"GHOST BLACK PAWN CREATED: {bp_before} -> {bp_after}")
+                            # if wp_after < wp_before - (1 if captured and captured.color == 'white' else 0):
+                            #     print(f"WHITE PAWN DISAPPEARED: {wp_before} -> {wp_after}")
 
-                            print(f"Captured: {captured.__class__.__name__ if captured else 'none'}")
+                            # print(f"Captured: {captured.__class__.__name__ if captured else 'none'}")
                             self.board.set_en_passant_true(gui_piece)
 
                         # Switch turn

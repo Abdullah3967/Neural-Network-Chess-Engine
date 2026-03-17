@@ -68,6 +68,7 @@ public:
     Move search_iterative(int max_depth);
 
     std::vector<std::pair<Move,int>> generate_moves_scored();
+    std::vector<std::pair<Move,int>> generate_tactical_moves_scored();
     
     
 };
