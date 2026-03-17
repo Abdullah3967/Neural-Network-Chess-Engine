@@ -1,0 +1,50 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# C++ compiled/generated files
+*.obj
+*.o
+*.pyd
+*.dll
+*.lib
+*.exp
+*.exe
+*.pdb
+*.ilk
+*.idb
+
+# Visual Studio / CMake
+.vs/
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+*.vcxproj.user
+*.suo
+
+# Training data
+shards/
+shard_progress.json
+
+# Logs / generated stats
+training_log.json
+
+# Model backups
+eval_model_backup_*.pt
+eval_backup_*.onnx
+
+# Old split ONNX artifacts
+*.onnx.data
+
+# Ignore duplicate root ONNX 
+/eval.onnx
+
+#ignore stockfish
+stockfish.exe
+
+#ignore opening books
+*.bin
+book.bin
+komodo.bin
+cppengine/*.bin
