@@ -1544,10 +1544,6 @@ int probe_table(const PyrrhicPosition *pos, int s, int *success, const int type)
     LOCK(tbMutex);
     if (!atomic_load_explicit(&be->ready[type], memory_order_relaxed)) {
       char str[16];
-      fprintf(stderr, "prt_str: white=0x%llx black=0x%llx kings=0x%llx queens=0x%llx flip=%d\n",
-    (unsigned long long)pos->white, (unsigned long long)pos->black,
-    (unsigned long long)pos->kings, (unsigned long long)pos->queens,
-    (int)(be->key != key));
       prt_str(pos, str, be->key != key);
       if (!init_table(be, str, type)) {
     fprintf(stderr, "init_table FAILED: str='%s' type=%d\n", str, type);
@@ -2107,4 +2103,3 @@ static uint16_t probe_root(PyrrhicPosition *pos, int *score, unsigned *results)
         return 0;
     }
 }
-

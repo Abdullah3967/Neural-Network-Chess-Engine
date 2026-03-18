@@ -42,7 +42,46 @@ static std::string sq_to_str(int sq) {
     char rank = '1' + (sq / 8);
     return std::string() + file + rank;
 }
+static bool move_in_list(const Move& m, const std::vector<std::pair<Move,int>>& moves) {
+    for (const auto& mp : moves) {
+        if (mp.first.from_sq == m.from_sq && mp.first.to_sq == m.to_sq) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static std::vector<uint64_t> game_history;
+
+static void print_move_list_debug(const char* label,
+                                  const std::vector<std::pair<Move,int>>& moves) {
+    std::cout << label;
+    for (const auto& mp : moves) {
+        std::cout << " " << mp.first.from_sq << "->" << mp.first.to_sq;
+    }
+    std::cout << "\n";
+}
+
+static bool check_board_integrity(const Board& b, const char* context) {
+    uint64_t seen = 0ULL;
+    bool ok = true;
+    for (int i = 0; i < 12; ++i) {
+        uint64_t overlap = seen & b.bitboards[i];
+        if (overlap) {
+            ok = false;
+            while (overlap) {
+                int sq = pop_lsb(overlap);
+                std::cout << "BITBOARD OVERLAP: context=" << context
+                          << " sq=" << sq
+                          << " piece_index=" << i
+                          << " side=" << b.side << "\n";
+            }
+        }
+        seen |= b.bitboards[i];
+    }
+    return ok;
+}
+// game_history declared above
 // ── Transposition Table ───────────────────────────────────────────────────────
 enum TTFlag { TT_EXACT = 0, TT_LOWER = 1, TT_UPPER = 2 };
 static uint8_t tt_generation = 0;
@@ -504,6 +543,12 @@ Board::MoveInfo Board::apply_move(const Move& m) {
                   << " side=" << side << "\n";
         std::abort();
     }
+    if ((side == 0 && orig_moving >= 6) || (side == 1 && orig_moving < 6)) {
+        std::cerr << "apply_move: piece on from_sq does not belong to side. from="
+                  << m.from_sq << " piece_index=" << orig_moving
+                  << " side=" << side << "\n";
+        std::abort();
+    }
     info.moving_piece_type = orig_moving;
 
     // 2) Remove moving piece
@@ -571,11 +616,10 @@ if (king_side_castle || queen_side_castle) {
     if (bitboards[rook_index] & (1ULL << rook_from)) {
         bitboards[rook_index] &= ~(1ULL << rook_from);
         bitboards[rook_index] |=  (1ULL << rook_to);
+        info.castling = true;
+        info.rook_from = rook_from;
+        info.rook_to   = rook_to;
     }
-    
-    info.castling = true;
-    info.rook_from = rook_from;
-    info.rook_to   = rook_to;
 }
 
 
@@ -599,6 +643,14 @@ if (king_side_castle || queen_side_castle) {
         if (m.from_sq == 7)  castling &= ~(1<<0);
         if (m.from_sq == 56) castling &= ~(1<<3);
         if (m.from_sq == 63) castling &= ~(1<<2);
+    }
+    if (info.captured_piece_type == 3) {
+        if (m.to_sq == 0) castling &= ~(1<<1);
+        if (m.to_sq == 7) castling &= ~(1<<0);
+    }
+    if (info.captured_piece_type == 9) {
+        if (m.to_sq == 56) castling &= ~(1<<3);
+        if (m.to_sq == 63) castling &= ~(1<<2);
     }
 
     // 10) Flip side
@@ -628,18 +680,14 @@ void Board::undo_move(const Move& m, const Board::MoveInfo& info) {
     }
 
     // Remove piece from to_sq
-    bool found = false;
-    for (int i = 0; i < 12; ++i) {
-        if (bitboards[i] & (1ULL << m.to_sq)) {
-            bitboards[i] &= ~(1ULL << m.to_sq);
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        std::cerr << "undo_move: nothing on to_sq\n";
+    int piece_on_to_sq = (info.promotion != -1) ? info.promotion : orig_moving;
+    if (!(bitboards[piece_on_to_sq] & (1ULL << m.to_sq))) {
+        std::cerr << "undo_move: expected moved piece missing on to_sq. to="
+                  << m.to_sq << " expected_piece_index=" << piece_on_to_sq
+                  << " side=" << side << "\n";
         std::abort();
     }
+    bitboards[piece_on_to_sq] &= ~(1ULL << m.to_sq);
 
     // Restore mover
     if (info.promotion != -1) {
@@ -664,6 +712,7 @@ void Board::undo_move(const Move& m, const Board::MoveInfo& info) {
         std::cerr << "KING LOST in undo_move\n";
         std::abort();
     }
+    check_board_integrity(*this, "undo_move");
 }
 
 
@@ -767,6 +816,7 @@ bool Board::in_check(int side_to_check) const {
 
 
 std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
+    check_board_integrity(*this, "generate_moves_scored");
     std::vector<std::pair<Move,int>> legal;
 
     int base = side == 0 ? 0 : 6;
@@ -796,12 +846,39 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
             ? mvv_lva_score(attacker_type, captured_type) : 0;
     };
 
+   int king_sq;
+#ifdef _MSC_VER
+    _BitScanForward64((unsigned long*)&king_sq, king);
+#else
+    king_sq = __builtin_ctzll(king);
+#endif
+
+    uint64_t sensitive = 0ULL;
+
+    const int ORTH_DIRS[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    const int DIAG_DIRS[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+
+    auto add_ray = [&](int dr,int dc){
+        int r = bit_to_row(king_sq), c = bit_to_col(king_sq);
+        r+=dr; c+=dc;
+        while(r>=0 && r<8 && c>=0 && c<8){
+            int sq = r*8+c;
+            if(all_pieces & (1ULL<<sq)){ sensitive |= (1ULL<<sq); break; }
+            r+=dr; c+=dc;
+        }
+    };
+    for(auto &d:ORTH_DIRS) add_ray(d[0],d[1]);
+    for(auto &d:DIAG_DIRS) add_ray(d[0],d[1]);
+
     auto try_move = [&](int from,int to){
-        Move m{from, to};
-        MoveInfo info = apply_move(m);
-        if (!in_check(side ^ 1))
-            legal.push_back({m, score_move(from, to)});
-        undo_move(m, info);
+        if (!king_in_check && !(sensitive & (1ULL<<from))) {
+            legal.push_back({Move{from,to}, score_move(from,to)});
+        } else {
+            MoveInfo info = apply_move(Move{from,to});
+            if (!in_check(side^1))
+                legal.push_back({Move{from,to}, score_move(from,to)});
+            undo_move(Move{from,to}, info);
+        }
     };
 
     // Pawns
@@ -902,9 +979,12 @@ if (!king_in_check) {
 
     // ---------- WHITE ----------
     if (side == 0 && ksq == 4) {
+        bool has_q_rook = (bitboards[3] & (1ULL << 0)) != 0;
+        bool has_k_rook = (bitboards[3] & (1ULL << 7)) != 0;
 
         // King side: e1 → g1
-        if ((castling & 1) &&
+        if (has_k_rook &&
+            (castling & 1) &&
             !(all_pieces & ((1ULL << 5) | (1ULL << 6))) &&
             !is_square_attacked(5, 1) &&
             !is_square_attacked(6, 1))
@@ -913,7 +993,8 @@ if (!king_in_check) {
         }
 
         // Queen side: e1 → c1
-        if ((castling & 2) &&
+        if (has_q_rook &&
+            (castling & 2) &&
             !(all_pieces & ((1ULL << 1) | (1ULL << 2) | (1ULL << 3))) &&
             !is_square_attacked(3, 1) &&
             !is_square_attacked(2, 1))
@@ -924,9 +1005,12 @@ if (!king_in_check) {
 
     // ---------- BLACK ----------
     if (side == 1 && ksq == 60) {
+        bool has_q_rook = (bitboards[9] & (1ULL << 56)) != 0;
+        bool has_k_rook = (bitboards[9] & (1ULL << 63)) != 0;
 
         // King side: e8 → g8
-        if ((castling & 4) &&
+        if (has_k_rook &&
+            (castling & 4) &&
             !(all_pieces & ((1ULL << 61) | (1ULL << 62))) &&
             !is_square_attacked(61, 0) &&
             !is_square_attacked(62, 0))
@@ -935,7 +1019,8 @@ if (!king_in_check) {
         }
 
         // Queen side: e8 → c8
-        if ((castling & 8) &&
+        if (has_q_rook &&
+            (castling & 8) &&
             !(all_pieces & ((1ULL << 57) | (1ULL << 58) | (1ULL << 59))) &&
             !is_square_attacked(59, 0) &&
             !is_square_attacked(58, 0))
@@ -994,6 +1079,7 @@ std::vector<std::pair<Move,int>> Board::generate_tactical_moves_scored() {
 
     uint64_t opp_pieces = all_pieces & ~own_pieces;
     uint64_t opp_king_bb = (side == 0) ? bitboards[11] : bitboards[5];
+    bool king_in_check = in_check(side);
 
     auto score_tactical_move = [&](int from_sq, int to_sq, bool is_ep = false, bool is_promo = false) -> int {
         int attacker_type = -1;
@@ -1015,13 +1101,45 @@ std::vector<std::pair<Move,int>> Board::generate_tactical_moves_scored() {
         return score;
     };
 
-    auto try_tactical_move = [&](int from, int to, int score) {
-        Move m{from, to};
-        MoveInfo info = apply_move(m);
-        if (!in_check(side ^ 1)) {
-            tactical.push_back({m, score});
+    int king_sq;
+#ifdef _MSC_VER
+    _BitScanForward64((unsigned long*)&king_sq, king);
+#else
+    king_sq = __builtin_ctzll(king);
+#endif
+
+    uint64_t sensitive = 0ULL;
+
+    const int ORTH_DIRS[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
+    const int DIAG_DIRS[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}};
+
+    auto add_ray = [&](int dr,int dc){
+        int r = bit_to_row(king_sq), c = bit_to_col(king_sq);
+        r += dr; c += dc;
+        while (r >= 0 && r < 8 && c >= 0 && c < 8) {
+            int sq = r * 8 + c;
+            if (all_pieces & (1ULL << sq)) {
+                sensitive |= (1ULL << sq);
+                break;
+            }
+            r += dr; c += dc;
         }
-        undo_move(m, info);
+    };
+
+    for (auto &d : ORTH_DIRS) add_ray(d[0], d[1]);
+    for (auto &d : DIAG_DIRS) add_ray(d[0], d[1]);
+
+    auto try_tactical_move = [&](int from, int to, int score) {
+        if (!king_in_check && !(sensitive & (1ULL << from))) {
+            tactical.push_back({Move{from, to}, score});
+        } else {
+            Move m{from, to};
+            MoveInfo info = apply_move(m);
+            if (!in_check(side ^ 1)) {
+                tactical.push_back({m, score});
+            }
+            undo_move(m, info);
+        }
     };
 
     // -------------------------
@@ -1566,12 +1684,6 @@ if (nullMoveAllowed && !in_check && depth >= 3) {
     Move bestMove{0, 0};
 
     auto moves_scored = board.generate_moves_scored();
-    for (auto& mp : moves_scored) {
-    if (mp.first.from_sq == 7 && mp.first.to_sq == 13) {
-        std::cout << "DEBUG negamax: h1->f2 in legal moves depth=" 
-                  << depth << " side=" << board.side << "\n";
-    }
-}
 
     // ── TT move ordering ─────────────────────────────────────────────────
     if (tt_move.from_sq != tt_move.to_sq) {
@@ -1640,6 +1752,8 @@ Move Board::search_nn(int max_depth) {
     // g_stats.reset();
     // g_onnx_stats.reset();
     auto t0 = std::chrono::high_resolution_clock::now();
+    auto root_legal = generate_moves_scored();
+    if (root_legal.empty()) return Move{0, 0};
 
     // ── 1. Opening book ───────────────────────────────────────────────────
     if (!poly_book.empty()) {
@@ -1681,7 +1795,10 @@ Move Board::search_nn(int max_depth) {
             }
 
             Move m; m.from_sq = from; m.to_sq = to;
-            return m;
+            if (move_in_list(m, root_legal)) return m;
+            std::cout << "BOOK MOVE ILLEGAL BLOCKED: from=" << m.from_sq
+                      << " to=" << m.to_sq
+                      << " side=" << side << "\n";
         }
     }
 
@@ -1725,7 +1842,20 @@ Move Board::search_nn(int max_depth) {
                 Move m;
                 m.from_sq = (int)PYRRHIC_MOVE_FROM(bestPMove);
                 m.to_sq   = (int)PYRRHIC_MOVE_TO(bestPMove);
-                return m;
+                if (move_in_list(m, root_legal)) {
+                    std::cout << "TB ROOT MOVE USED: from=" << m.from_sq
+                              << " to=" << m.to_sq
+                              << " side=" << side
+                              << " rank=" << bestRank << "\n";
+                    return m;
+                }
+                std::cout << "TB MOVE ILLEGAL BLOCKED: from=" << m.from_sq
+                          << " to=" << m.to_sq
+                          << " side=" << side
+                          << " rank=" << bestRank
+                          << " legal_count=" << root_legal.size() << "\n";
+                print_move_list_debug("TB ROOT LEGAL MOVES:", root_legal);
+                std::cout << "TB FALLBACK TO SEARCH\n";
             }
         }
     }
@@ -1734,9 +1864,6 @@ Move Board::search_nn(int max_depth) {
     Move bestMove{0, 0};
     int  bestScore = -1000000;
 
-    // Get legal moves once for validation
-    auto root_legal = generate_moves_scored();
-    if (root_legal.empty()) return Move{0, 0};
     bestMove = root_legal[0].first;  // safe default
 
     for (int iter_depth = 1; iter_depth <= max_depth; iter_depth++) {
@@ -1750,13 +1877,6 @@ Move Board::search_nn(int max_depth) {
         TTEntry& root_tte  = tt[root_idx];
         if (root_tte.hash == root_hash &&
             root_tte.generation == tt_generation) {
-           // After generating moves, before sorting
-for (auto& mp : moves) {
-    if (mp.first.from_sq == 7 && mp.first.to_sq == 13) {
-        std::cout << "DEBUG: h1->f2 found in legal moves at depth=" 
-                  << iter_depth << " side=" << side << "\n";
-    }
-}
         }
 
         std::sort(moves.begin(), moves.end(),

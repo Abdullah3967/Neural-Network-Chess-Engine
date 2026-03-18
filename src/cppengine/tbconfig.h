@@ -74,8 +74,41 @@ static inline uint64_t tb_bishop_atk(int sq, uint64_t occ) {
 }
 
 // ── Macros Pyrrhic requires ───────────────────────────────────────────────
-#define PYRRHIC_KING_ATTACKS(sq)          TB_KING_ATK[(sq)]
-#define PYRRHIC_KNIGHT_ATTACKS(sq)        TB_KNIGHT_ATK[(sq)]
+static inline uint64_t tb_king_attacks_calc(int sq) {
+    uint64_t attacks = 0ULL;
+    int r = sq / 8;
+    int f = sq % 8;
+    for (int dr = -1; dr <= 1; ++dr) {
+        for (int df = -1; df <= 1; ++df) {
+            if (dr == 0 && df == 0) continue;
+            int nr = r + dr;
+            int nf = f + df;
+            if (nr >= 0 && nr < 8 && nf >= 0 && nf < 8) {
+                attacks |= 1ULL << (nr * 8 + nf);
+            }
+        }
+    }
+    return attacks;
+}
+
+static inline uint64_t tb_knight_attacks_calc(int sq) {
+    static const int dr[8] = {-2, -2, -1, -1, 1, 1, 2, 2};
+    static const int df[8] = {-1, 1, -2, 2, -2, 2, -1, 1};
+    uint64_t attacks = 0ULL;
+    int r = sq / 8;
+    int f = sq % 8;
+    for (int i = 0; i < 8; ++i) {
+        int nr = r + dr[i];
+        int nf = f + df[i];
+        if (nr >= 0 && nr < 8 && nf >= 0 && nf < 8) {
+            attacks |= 1ULL << (nr * 8 + nf);
+        }
+    }
+    return attacks;
+}
+
+#define PYRRHIC_KING_ATTACKS(sq)          tb_king_attacks_calc((sq))
+#define PYRRHIC_KNIGHT_ATTACKS(sq)        tb_knight_attacks_calc((sq))
 #define PYRRHIC_ROOK_ATTACKS(sq, occ)     tb_rook_atk((sq),(occ))
 #define PYRRHIC_BISHOP_ATTACKS(sq, occ)   tb_bishop_atk((sq),(occ))
 #define PYRRHIC_QUEEN_ATTACKS(sq, occ)    (tb_rook_atk((sq),(occ))|tb_bishop_atk((sq),(occ)))

@@ -72,6 +72,7 @@ class Board:
         self.black_king_pos = self.find_king_square('black')
         self.position_history = []#3 fold repetition
         self.cpp_hash_history = []
+        self.position_history.append(self.get_position_key())
 
 
     
@@ -469,7 +470,10 @@ class Board:
         if len(self.position_history) < 8:
             return False
         current = self.get_position_key()
-        return self.position_history.count(current) >= 3
+        count = self.position_history.count(current)
+        if count >= 3:
+            print(f"THREEFOLD REPETITION: count={count} key={current}")
+        return count >= 3
 
 
     # ----------------------
@@ -664,6 +668,9 @@ class Board:
     def undo_move(self, piece, move, captured, prev_moved, prev_last, moved_pieces=None):
         if moved_pieces is None:
             moved_pieces = {}
+
+        if self.position_history:
+            self.position_history.pop()
 
         self.zobrist ^= ZOBRIST_SIDE  # flip back side
 

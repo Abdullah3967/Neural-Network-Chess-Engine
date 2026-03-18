@@ -204,6 +204,13 @@ class MainPvAI:
                         if gui_piece is None:
                             print(f"WARNING: No piece at {from_sq_name} — skipping AI move.")
                         else:
+                            if gui_piece.color != 'black':
+                                print(f"ILLEGAL AI MOVE BLOCKED: black to move but source has {gui_piece.color} {gui_piece.__class__.__name__} on {from_sq_name}")
+                                print(f"Requested move: {from_sq_name} -> {to_sq_name}")
+                                print(f"Board FEN: {self.board.to_fen()}")
+                                self.game_over = True
+                                continue
+
                             piece_name = gui_piece.__class__.__name__
                             if target_piece:
                                 target_name = target_piece.__class__.__name__
@@ -220,6 +227,17 @@ class MainPvAI:
                             #             print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
 
                             move_obj = Move(gui_initial_sq, gui_final_sq)
+                            gui_piece.moves = self.board.ai_calc_moves(init_r, init_c, legal_only=True)
+                            if not self.board.valid_move(gui_piece, move_obj):
+                                print(f"ILLEGAL AI MOVE BLOCKED: {piece_name} ({gui_piece.color}) {from_sq_name} -> {to_sq_name}")
+                                print(f"Board FEN: {self.board.to_fen()}")
+                                print("Python legal moves from source:")
+                                for m in gui_piece.moves:
+                                    src = file_letters[m.initial.col] + str(8 - m.initial.row)
+                                    dst = file_letters[m.final.col] + str(8 - m.final.row)
+                                    print(f"  {src} -> {dst}")
+                                self.game_over = True
+                                continue
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
                             update_cpp_hash_history(self.board) 
                             # total = sum(1 for r in range(8) for c in range(8) if self.board.squares[r][c].piece)
