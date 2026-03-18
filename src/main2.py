@@ -190,7 +190,11 @@ class MainPvAI:
                     ai_move = find_best_move_cpp_nn(self.board, depth=5)
 
                     if ai_move:
-                        init_r, init_c, fin_r, fin_c = ai_move
+                        promotion = None
+                        if len(ai_move) >= 5:
+                            init_r, init_c, fin_r, fin_c, promotion = ai_move
+                        else:
+                            init_r, init_c, fin_r, fin_c = ai_move
 
                         file_letters = 'abcdefgh'
                         from_sq_name = file_letters[init_c] + str(8 - init_r)
@@ -226,7 +230,7 @@ class MainPvAI:
                             #             sq_name = file_letters[c] + str(8 - r)
                             #             print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
 
-                            move_obj = Move(gui_initial_sq, gui_final_sq)
+                            move_obj = Move(gui_initial_sq, gui_final_sq, promotion=promotion)
                             gui_piece.moves = self.board.ai_calc_moves(init_r, init_c, legal_only=True)
                             if not self.board.valid_move(gui_piece, move_obj):
                                 print(f"ILLEGAL AI MOVE BLOCKED: {piece_name} ({gui_piece.color}) {from_sq_name} -> {to_sq_name}")

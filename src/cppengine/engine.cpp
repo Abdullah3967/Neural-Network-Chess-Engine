@@ -590,7 +590,16 @@ if ((orig_moving % 6 == 0) &&
     if (orig_moving % 6 == 0) {
         int rank = m.to_sq / 8;
         if ((orig_moving < 6 && rank == 7) || (orig_moving >= 6 && rank == 0)) {
-            final_piece_index = (orig_moving < 6 ? 4 : 10);
+            int promo_offset = (orig_moving < 6 ? 0 : 6);
+            switch (m.promotion) {
+                case PYRRHIC_FLAG_RPROMO: final_piece_index = 3 + promo_offset; break;
+                case PYRRHIC_FLAG_BPROMO: final_piece_index = 2 + promo_offset; break;
+                case PYRRHIC_FLAG_NPROMO: final_piece_index = 1 + promo_offset; break;
+                case PYRRHIC_FLAG_QPROMO:
+                default:
+                    final_piece_index = 4 + promo_offset;
+                    break;
+            }
             info.promotion = final_piece_index;
         }
     }
@@ -1842,17 +1851,20 @@ Move Board::search_nn(int max_depth) {
                 Move m;
                 m.from_sq = (int)PYRRHIC_MOVE_FROM(bestPMove);
                 m.to_sq   = (int)PYRRHIC_MOVE_TO(bestPMove);
+                m.promotion = (int)PYRRHIC_MOVE_FLAGS(bestPMove);
                 if (move_in_list(m, root_legal)) {
                     std::cout << "TB ROOT MOVE USED: from=" << m.from_sq
                               << " to=" << m.to_sq
                               << " side=" << side
-                              << " rank=" << bestRank << "\n";
+                              << " rank=" << bestRank
+                              << " promo=" << m.promotion << "\n";
                     return m;
                 }
                 std::cout << "TB MOVE ILLEGAL BLOCKED: from=" << m.from_sq
                           << " to=" << m.to_sq
                           << " side=" << side
                           << " rank=" << bestRank
+                          << " promo=" << m.promotion
                           << " legal_count=" << root_legal.size() << "\n";
                 print_move_list_debug("TB ROOT LEGAL MOVES:", root_legal);
                 std::cout << "TB FALLBACK TO SEARCH\n";

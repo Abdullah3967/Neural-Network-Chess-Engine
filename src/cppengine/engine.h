@@ -14,6 +14,7 @@
 struct Move {
     int from_sq; // 0..63
     int to_sq;   // 0..63
+    int promotion = 0; // 0 none, otherwise PYRRHIC_FLAG_* style promo code
 };
 
 struct PolyBookEntry {   

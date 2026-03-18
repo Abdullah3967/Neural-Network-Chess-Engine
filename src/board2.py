@@ -151,7 +151,7 @@ class Board:
 
         # 🔹 Pawn promotion
         if isinstance(piece, Pawn) and (fin_r == 0 or fin_r == 7):
-            promoted = Queen(piece.color)
+            promoted = self._make_promotion_piece(piece.color, move_obj.promotion)
             self.squares[fin_r][fin_c].piece = promoted
             promoted.moved = True
 
@@ -310,10 +310,20 @@ class Board:
         """Return True if a king move of 2 files (used by some callers)."""
         return abs(initial.col - final.col) == 2
 
-    def check_promotion(self, piece, final):
+    def _make_promotion_piece(self, color, promotion=None):
+        promo = (promotion or "q").lower()
+        if promo == "n":
+            return Knight(color)
+        if promo == "b":
+            return Bishop(color)
+        if promo == "r":
+            return Rook(color)
+        return Queen(color)
+
+    def check_promotion(self, piece, final, promotion=None):
         """Promote pawn to Queen if it reached last rank (used by GUI move)."""
         if isinstance(piece, Pawn) and (final.row == 0 or final.row == 7):
-            self.squares[final.row][final.col].piece = Queen(piece.color)
+            self.squares[final.row][final.col].piece = self._make_promotion_piece(piece.color, promotion)
     
 
     def move(self, piece, move, testing=False):
@@ -342,7 +352,7 @@ class Board:
                 self.squares[final.row][final.col].piece = piece
             # else:
             #     print(f"  EP branch SKIPPED — calling check_promotion instead")
-            self.check_promotion(piece, final)
+            self.check_promotion(piece, final, getattr(move, "promotion", None))
         
 
 
@@ -626,10 +636,10 @@ class Board:
 
         # --- Promotion ---
         if isinstance(piece, Pawn) and (fr == 0 or fr == 7):
-            promoted = Queen(piece.color)
+            promoted = self._make_promotion_piece(piece.color, getattr(move, "promotion", None))
             moved_pieces['_promotion'] = (piece, promoted)
             self.zobrist ^= ZOBRIST_PIECES[(piece.__class__.__name__, piece.color, to_sq)]
-            self.zobrist ^= ZOBRIST_PIECES[('Queen', piece.color, to_sq)]
+            self.zobrist ^= ZOBRIST_PIECES[(promoted.__class__.__name__, piece.color, to_sq)]
             self.squares[fr][fc].piece = promoted
             promoted.moved = True
 
@@ -688,7 +698,7 @@ class Board:
             orig_pawn, promoted_piece = moved_pieces['_promotion']
             if self.squares[fr][fc].piece is promoted_piece:
                 self.squares[fr][fc].piece = orig_pawn
-            self.zobrist ^= ZOBRIST_PIECES[('Queen', piece.color, to_sq)]
+            self.zobrist ^= ZOBRIST_PIECES[(promoted_piece.__class__.__name__, piece.color, to_sq)]
             self.zobrist ^= ZOBRIST_PIECES[(piece.__class__.__name__, piece.color, to_sq)]
             piece = orig_pawn
 

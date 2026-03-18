@@ -11,13 +11,24 @@ inline std::pair<int,int> sq_to_rowcol(int sq) {
     return { sq / 8, sq % 8 };
 }
 
+inline py::object promo_to_python(int promotion) {
+    switch (promotion) {
+        case PYRRHIC_FLAG_QPROMO: return py::str("q");
+        case PYRRHIC_FLAG_RPROMO: return py::str("r");
+        case PYRRHIC_FLAG_BPROMO: return py::str("b");
+        case PYRRHIC_FLAG_NPROMO: return py::str("n");
+        default: return py::none();
+    }
+}
+
 PYBIND11_MODULE(cpp_engine, m) {
     m.doc() = "C++ chess engine module using pybind11";
 
     // Expose Move struct
     py::class_<Move>(m, "Move")
         .def_readwrite("from_sq", &Move::from_sq)
-        .def_readwrite("to_sq", &Move::to_sq);
+        .def_readwrite("to_sq", &Move::to_sq)
+        .def_readwrite("promotion", &Move::promotion);
 
     // Expose Board class
     py::class_<Board> board(m, "Board");
@@ -36,7 +47,7 @@ PYBIND11_MODULE(cpp_engine, m) {
             from_row = 7 - from_row;
             to_row   = 7 - to_row;
 
-            return py::make_tuple(from_row, from_col, to_row, to_col);
+            return py::make_tuple(from_row, from_col, to_row, to_col, promo_to_python(m.promotion));
         }, py::arg("depth"))
 
         .def("search_iterative", [](Board &b, int max_depth) {
@@ -47,7 +58,7 @@ PYBIND11_MODULE(cpp_engine, m) {
             from_row = 7 - from_row;
             to_row   = 7 - to_row;
 
-            return py::make_tuple(from_row, from_col, to_row, to_col);
+            return py::make_tuple(from_row, from_col, to_row, to_col, promo_to_python(m.promotion));
         }, py::arg("max_depth"))
 
         .def("search_nn", [](Board &b, int depth) {
@@ -58,7 +69,7 @@ PYBIND11_MODULE(cpp_engine, m) {
             from_row = 7 - from_row;
             to_row   = 7 - to_row;
 
-            return py::make_tuple(from_row, from_col, to_row, to_col);
+            return py::make_tuple(from_row, from_col, to_row, to_col, promo_to_python(m.promotion));
         }, py::arg("depth"))
 
         .def("push_position_hash", [](Board &b, uint64_t hash) {
