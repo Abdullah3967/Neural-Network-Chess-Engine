@@ -47,13 +47,27 @@ def find_best_move_cpp_nn(gui_board, depth=5):
     # Initialize C++ board
     board = cpp_engine.Board()
     board.from_python(bitboards, side, castling, ep_file)
-
+ # Build C++ hash history from position history
+    # We replay each position through C++ to get consistent hashes
+    board.clear_game_history()
+    
+    # Pass current position hash history
+    for zobrist_hash in gui_board.cpp_hash_history:
+        board.push_position_hash(zobrist_hash)
     # Run NN search
     move = board.search_nn(depth)
     if move is None:
         return None
 
     return move  # already (from_row, from_col, to_row, to_col) from pybind wrapper
+
+def update_cpp_hash_history(gui_board):
+    # """Compute C++ hash for current position and add to history."""
+    bitboards, side, castling, ep_file = gui_board.to_bitboards()
+    tmp = cpp_engine.Board()
+    tmp.from_python(bitboards, side, castling, ep_file)
+    h = tmp.get_current_hash()
+    gui_board.cpp_hash_history.append(h)
 
 
 
