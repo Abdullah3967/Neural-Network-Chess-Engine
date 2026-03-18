@@ -40,10 +40,12 @@ public:
     int evaluate_nn() const;
     Move search_nn(int depth);
     uint64_t perft(int depth);
-    void perft_divide(int depth);
-    void set_startpos();
+    void push_position_hash(uint64_t hash);
+    void clear_game_history();
+    uint64_t get_current_hash();
 
     void from_python(const std::array<uint64_t,12>& bb, int s, int cast, int ep);
+
 
     struct MoveInfo {
         uint64_t captured_piece_bb = 0;

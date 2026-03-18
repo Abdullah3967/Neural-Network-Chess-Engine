@@ -71,6 +71,7 @@ class Board:
         self.white_king_pos = self.find_king_square('white')
         self.black_king_pos = self.find_king_square('black')
         self.position_history = []#3 fold repetition
+        self.cpp_hash_history = []
 
 
     
@@ -317,10 +318,10 @@ class Board:
     def move(self, piece, move, testing=False):
         initial = move.initial
         final = move.final
-        print(f"move() called: {piece.name} {piece.color} from ({initial.row},{initial.col}) to ({final.row},{final.col})")
+        # print(f"move() called: {piece.name} {piece.color} from ({initial.row},{initial.col}) to ({final.row},{final.col})")
         existing = self.squares[final.row][final.col].piece
-        if existing:
-            print(f"  WARNING: destination already has {existing.name} {existing.color}")
+        # if existing:
+        #     # print(f"  WARNING: destination already has {existing.name} {existing.color}")
         en_passant_empty = self.squares[final.row][final.col].isempty()
 
         # Remove from origin and place at destination (basic)
@@ -331,16 +332,16 @@ class Board:
         if isinstance(piece, Pawn):
             
             difference = final.col - initial.col
-            print(f"PAWN MOVE: diff={difference} en_passant_empty={en_passant_empty}")
-            print(f"  final square piece: {self.squares[final.row][final.col].piece}")
+            # print(f"PAWN MOVE: diff={difference} en_passant_empty={en_passant_empty}")
+            # print(f"  final square piece: {self.squares[final.row][final.col].piece}")
             if difference != 0 and en_passant_empty:
                 target = self.squares[initial.row][initial.col + difference].piece
-                print(f"  EP removing: {target.name if target else 'NOTHING'} at row={initial.row} col={initial.col + difference}")
+                # print(f"  EP removing: {target.name if target else 'NOTHING'} at row={initial.row} col={initial.col + difference}")
                 self.squares[initial.row][initial.col + difference].piece = None
                 self.squares[final.row][final.col].piece = piece
-            else:
-                print(f"  EP branch SKIPPED — calling check_promotion instead")
-                self.check_promotion(piece, final)
+            # else:
+            #     print(f"  EP branch SKIPPED — calling check_promotion instead")
+            self.check_promotion(piece, final)
         
 
 

@@ -22,6 +22,7 @@ os.environ['PATH'] = cppengine_path + os.pathsep + os.environ['PATH']
 
 import cpp_engine  # now should load properlyy
 from ai import find_best_move_cpp_nn
+from ai import *
 
 cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\M11.2.bin")
 # cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Cerebellum_Light_Poly.bin")
@@ -158,6 +159,7 @@ class MainPvAI:
                     if self.board.valid_move(self.dragger.piece, move):
                         captured = self.board.squares[r][c].has_piece()
                         self.board.move(self.dragger.piece, move)
+                        update_cpp_hash_history(self.board)
                         self.board.set_en_passant_true(self.dragger.piece)
                         self.board.side_to_move = 'black'
                         self.dragger.undrag_piece()
@@ -219,6 +221,7 @@ class MainPvAI:
 
                             move_obj = Move(gui_initial_sq, gui_final_sq)
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
+                            update_cpp_hash_history(self.board) 
                             # total = sum(1 for r in range(8) for c in range(8) if self.board.squares[r][c].piece)
                             # bbs, _, _, _ = self.board.to_bitboards()
                             # bb_total = sum(bin(bb).count('1') for bb in bbs)
