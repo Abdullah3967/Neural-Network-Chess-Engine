@@ -61,6 +61,22 @@ def find_best_move_cpp_nn(gui_board, depth=5):
 
     return move  # already (from_row, from_col, to_row, to_col) from pybind wrapper
 
+def find_best_move_cpp_nn_experimental(gui_board, depth=5):
+    bitboards, side, castling, ep_file = gui_board.to_bitboards()
+
+    board = cpp_engine.Board()
+    board.from_python(bitboards, side, castling, ep_file)
+    board.clear_game_history()
+
+    for zobrist_hash in gui_board.cpp_hash_history:
+        board.push_position_hash(zobrist_hash)
+
+    move = board.search_nn_experimental(depth)
+    if move is None:
+        return None
+
+    return move
+
 def update_cpp_hash_history(gui_board):
     # """Compute C++ hash for current position and add to history."""
     bitboards, side, castling, ep_file = gui_board.to_bitboards()

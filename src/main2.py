@@ -187,7 +187,7 @@ class MainPvAI:
                     #     if bb != 0:
                     #         print(f"  {BB_NAMES[i]}: {bin(bb)}")
 
-                    ai_move = find_best_move_cpp_nn(self.board, depth=5)
+                    ai_move = find_best_move_cpp_nn_experimental(self.board, depth=8)
 
                     if ai_move:
                         promotion = None

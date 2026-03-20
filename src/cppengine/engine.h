@@ -40,6 +40,7 @@ public:
     float evaluate_onnx() const;
     int evaluate_nn() const;
     Move search_nn(int depth);
+    Move search_nn_experimental(int depth);
     uint64_t perft(int depth);
     void push_position_hash(uint64_t hash);
     void clear_game_history();

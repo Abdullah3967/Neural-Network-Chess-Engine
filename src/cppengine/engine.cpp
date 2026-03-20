@@ -199,6 +199,8 @@ static Ort::Env& get_env() {
 }
 
 static std::mt19937_64 rng(std::random_device{}());
+inline int bit_to_row(int sq);
+inline int bit_to_col(int sq);
 
 static Ort::SessionOptions& get_session_options() {
     static Ort::SessionOptions session_options = [] {
@@ -234,6 +236,129 @@ static Ort::RunOptions& get_run_options() {
     static Ort::RunOptions run_options{nullptr};
     return run_options;
 }
+
+static bool use_experimental_search() {
+    static bool enabled = []() {
+        const char* env_flag = std::getenv("CHESS_EXPERIMENTAL_SEARCH");
+        return env_flag && env_flag[0] == '1';
+    }();
+    return enabled;
+}
+
+static thread_local int g_experimental_search_override = -1;
+static int g_history_heuristic[2][64][64] = {};
+static thread_local Move g_killer_moves[128][2] = {};
+
+static bool experimental_search_enabled() {
+    if (g_experimental_search_override != -1) {
+        return g_experimental_search_override == 1;
+    }
+    return use_experimental_search();
+}
+
+static void decay_history_heuristic() {
+    for (int s = 0; s < 2; ++s) {
+        for (int from = 0; from < 64; ++from) {
+            for (int to = 0; to < 64; ++to) {
+                g_history_heuristic[s][from][to] /= 2;
+            }
+        }
+    }
+}
+
+static void clear_killer_moves() {
+    for (int ply = 0; ply < 128; ++ply) {
+        g_killer_moves[ply][0] = Move{0, 0};
+        g_killer_moves[ply][1] = Move{0, 0};
+    }
+}
+
+static bool same_move(const Move& a, const Move& b) {
+    return a.from_sq == b.from_sq &&
+           a.to_sq == b.to_sq &&
+           a.promotion == b.promotion;
+}
+
+static int piece_type_on_square(const Board& board, int sq) {
+    uint64_t mask = 1ULL << sq;
+    for (int i = 0; i < 12; ++i) {
+        if (board.bitboards[i] & mask) return i;
+    }
+    return -1;
+}
+
+static bool is_en_passant_move(const Board& board, const Move& m) {
+    int mover = piece_type_on_square(board, m.from_sq);
+    if (mover != (board.side == 0 ? 0 : 6)) return false;
+    if (piece_type_on_square(board, m.to_sq) != -1) return false;
+    int from_file = bit_to_col(m.from_sq);
+    int to_file = bit_to_col(m.to_sq);
+    int to_rank = bit_to_row(m.to_sq);
+    return std::abs(from_file - to_file) == 1 &&
+           board.ep_file == to_file &&
+           to_rank == (board.side == 0 ? 5 : 2);
+}
+
+static bool is_quiet_move(const Board& board, const Move& m) {
+    if (m.promotion != 0) return false;
+    if (piece_type_on_square(board, m.to_sq) != -1) return false;
+    if (is_en_passant_move(board, m)) return false;
+    return true;
+}
+
+static void store_killer_move(int ply, const Move& m) {
+    if (ply < 0 || ply >= 128) return;
+    if (same_move(g_killer_moves[ply][0], m)) return;
+    g_killer_moves[ply][1] = g_killer_moves[ply][0];
+    g_killer_moves[ply][0] = m;
+}
+
+static int select_best_remaining(std::vector<std::pair<Move,int>>& moves, int start_idx) {
+    int best_idx = start_idx;
+    for (int i = start_idx + 1; i < static_cast<int>(moves.size()); ++i) {
+        if (moves[i].second > moves[best_idx].second) {
+            best_idx = i;
+        }
+    }
+    if (best_idx != start_idx) {
+        std::swap(moves[start_idx], moves[best_idx]);
+    }
+    return start_idx;
+}
+
+static void apply_experimental_ordering(Board& board,
+                                        std::vector<std::pair<Move,int>>& moves,
+                                        const Move& tt_move,
+                                        int ply,
+                                        bool root = false) {
+    for (auto& mp : moves) {
+        Move& m = mp.first;
+        if (tt_move.from_sq != tt_move.to_sq && same_move(m, tt_move)) {
+            mp.second += 1000000;
+            continue;
+        }
+
+        if (!is_quiet_move(board, m)) {
+            if (m.promotion != 0) mp.second += 2500;
+            continue;
+        }
+
+        mp.second += g_history_heuristic[board.side][m.from_sq][m.to_sq];
+
+        if (ply >= 0 && ply < 128) {
+            if (same_move(m, g_killer_moves[ply][0])) {
+                mp.second += 9000;
+            } else if (same_move(m, g_killer_moves[ply][1])) {
+                mp.second += 8000;
+            }
+        }
+
+        if (root) {
+            mp.second += 32;
+        }
+    }
+}
+
 std::vector<PolyBookEntry> poly_book;
 
 uint64_t byteswap64(uint64_t x) {
@@ -1565,13 +1690,21 @@ int quiescence_nn(Board &board, int alpha, int beta,
     if (stand_pat >= beta) return beta;
     if (alpha < stand_pat) alpha = stand_pat;
 
-    auto moves_scored = board.generate_moves_scored();
+    auto moves_scored = experimental_search_enabled()
+        ? board.generate_tactical_moves_scored()
+        : board.generate_moves_scored();
+
+    if (moves_scored.empty()) {
+        bool in_check = board.in_check(board.side);
+        return in_check ? -90000 : alpha;
+    }
+
     for (auto &m_pair : moves_scored) {
         Move &m = m_pair.first;
         Board::MoveInfo info = board.apply_move(m);
 
         bool is_capture_or_promo = info.captured_piece_type != -1 || info.promotion != -1;
-        if (is_capture_or_promo) {
+        if (experimental_search_enabled() || is_capture_or_promo) {
             int score = -quiescence_nn(board, -beta, -alpha, -999999, qs_depth - 1);
             board.undo_move(m, info);
             if (score >= beta) return beta;
@@ -1580,17 +1713,6 @@ int quiescence_nn(Board &board, int alpha, int beta,
             board.undo_move(m, info);
         }
     }
-//     auto moves_scored = board.generate_tactical_moves_scored();
-// for (auto &m_pair : moves_scored) {
-//     Move &m = m_pair.first;
-//     Board::MoveInfo info = board.apply_move(m);
-
-//     int score = -quiescence_nn(board, -beta, -alpha, -999999, qs_depth - 1);
-//     board.undo_move(m, info);
-
-//     if (score >= beta) return beta;
-//     if (score > alpha) alpha = score;
-// }
 
     return alpha;
 }
@@ -1662,8 +1784,11 @@ if (tte.hash == hash) {
     }
 }
 if (depth == 0) {
+    int nn = board.evaluate_nn();
+    if (experimental_search_enabled()) {
+        return quiescence_nn(board, alpha, beta, nn);
+    }
     int pst     = board.evaluate();
-    int nn      = board.evaluate_nn();
     int blended = (nn * 6 + pst * 4) / 10;  
     return quiescence_nn(board, alpha, beta, blended);
 }
@@ -1693,25 +1818,37 @@ if (nullMoveAllowed && !in_check && depth >= 3) {
     Move bestMove{0, 0};
 
     auto moves_scored = board.generate_moves_scored();
-
-    // ── TT move ordering ─────────────────────────────────────────────────
-    if (tt_move.from_sq != tt_move.to_sq) {
-        for (auto& mp : moves_scored) {
-            if (mp.first.from_sq == tt_move.from_sq &&
-                mp.first.to_sq   == tt_move.to_sq) {
-                mp.second += 10000;
-                break;
-            }
-        }
+    if (moves_scored.empty()) {
+        return in_check ? (-90000 + ply) : 0;
     }
 
-    std::sort(moves_scored.begin(), moves_scored.end(),
-              [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
-                  return a.second > b.second;
-              });
+    // ── TT move ordering ─────────────────────────────────────────────────
+    if (experimental_search_enabled()) {
+        apply_experimental_ordering(board, moves_scored, tt_move, ply);
+    } else {
+        if (tt_move.from_sq != tt_move.to_sq) {
+            for (auto& mp : moves_scored) {
+                if (mp.first.from_sq == tt_move.from_sq &&
+                    mp.first.to_sq   == tt_move.to_sq) {
+                    mp.second += 10000;
+                    break;
+                }
+            }
+        }
 
-    for (auto &m_pair : moves_scored) {
+        std::sort(moves_scored.begin(), moves_scored.end(),
+                  [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
+                      return a.second > b.second;
+                  });
+    }
+
+    int move_count = 0;
+    for (int move_idx = 0; move_idx < static_cast<int>(moves_scored.size()); ++move_idx) {
+        auto& m_pair = experimental_search_enabled()
+            ? moves_scored[select_best_remaining(moves_scored, move_idx)]
+            : moves_scored[move_idx];
         Move &m = m_pair.first;
+        move_count++;
 
         bool zeroing = false;
         uint64_t opp = (board.side == 0)
@@ -1723,13 +1860,35 @@ if (nullMoveAllowed && !in_check && depth >= 3) {
         if (board.side == 0 && (board.bitboards[0] & (1ULL << m.from_sq))) zeroing = true;
         if (board.side == 1 && (board.bitboards[6] & (1ULL << m.from_sq))) zeroing = true;
 
+        bool quiet_move = is_quiet_move(board, m);
         Board::MoveInfo info = board.apply_move(m);
-        int eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing, ply + 1, true);
+        int eval = -1000000;
+
+        if (experimental_search_enabled()) {
+            bool do_lmr = depth >= 3 && move_count >= 4 && quiet_move && !in_check;
+            if (move_count == 1) {
+                eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing, ply + 1, true);
+            } else {
+                int reduction = do_lmr ? 1 + (depth >= 6 ? 1 : 0) : 0;
+                int search_depth = std::max(0, depth - 1 - reduction);
+                eval = -negamax_nn(board, search_depth, -alpha - 1, -alpha, zeroing, ply + 1, true);
+                if (eval > alpha && eval < beta) {
+                    eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing, ply + 1, true);
+                }
+            }
+        } else {
+            eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing, ply + 1, true);
+        }
         board.undo_move(m, info);
 
         if (eval > maxEval) { maxEval = eval; bestMove = m; }
         if (eval > alpha)     alpha = eval;
         if (alpha >= beta) {
+            if (experimental_search_enabled() && quiet_move) {
+                int bonus = std::min(4000, depth * depth * 8);
+                g_history_heuristic[board.side][m.from_sq][m.to_sq] += bonus;
+                store_killer_move(ply, m);
+            }
             // g_stats.beta_cuts++;
             // ── STORE lower bound ─────────────────────────────────────────
             tte.hash  = hash;
@@ -1879,53 +2038,110 @@ Move Board::search_nn(int max_depth) {
     bestMove = root_legal[0].first;  // safe default
 
     for (int iter_depth = 1; iter_depth <= max_depth; iter_depth++) {
+        auto search_root_once = [&](int iter_alpha, int iter_beta) -> std::pair<Move, int> {
+            auto moves = generate_moves_scored();
+            if (moves.empty()) return {Move{0, 0}, -1000000};
 
-        auto moves = generate_moves_scored();
-        if (moves.empty()) return Move{0, 0};
+            uint64_t root_hash = compute_hash(*this);
+            int      root_idx  = root_hash & (TT_SIZE - 1);
+            TTEntry& root_tte  = tt[root_idx];
+            Move root_tt_move{0, 0};
+            if (root_tte.hash == root_hash &&
+                root_tte.generation == tt_generation) {
+                root_tt_move.from_sq = root_tte.from;
+                root_tt_move.to_sq = root_tte.to;
+            }
 
-        // ── TT root move ordering ─────────────────────────────────────────
-        uint64_t root_hash = compute_hash(*this);
-        int      root_idx  = root_hash & (TT_SIZE - 1);
-        TTEntry& root_tte  = tt[root_idx];
-        if (root_tte.hash == root_hash &&
-            root_tte.generation == tt_generation) {
+            if (experimental_search_enabled()) {
+                apply_experimental_ordering(*this, moves, root_tt_move, 0, true);
+            } else {
+                if (root_tt_move.from_sq != root_tt_move.to_sq) {
+                    for (auto& mp : moves) {
+                        if (mp.first.from_sq == root_tt_move.from_sq &&
+                            mp.first.to_sq == root_tt_move.to_sq) {
+                            mp.second += 10000;
+                            break;
+                        }
+                    }
+                }
+                std::sort(moves.begin(), moves.end(),
+                          [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
+                              return a.second > b.second;
+                          });
+            }
+
+            Move iterBest = moves[0].first;
+            int iterScore = -1000000;
+
+            for (int i = 0; i < static_cast<int>(moves.size()); ++i) {
+                auto& m = experimental_search_enabled()
+                    ? moves[select_best_remaining(moves, i)]
+                    : moves[i];
+
+                bool zeroing = false;
+                uint64_t opp = (side == 0)
+                    ? (bitboards[6]|bitboards[7]|bitboards[8]
+                      |bitboards[9]|bitboards[10]|bitboards[11])
+                    : (bitboards[0]|bitboards[1]|bitboards[2]
+                      |bitboards[3]|bitboards[4]|bitboards[5]);
+                if (opp & (1ULL << m.first.to_sq)) zeroing = true;
+                if (side == 0 && (bitboards[0] & (1ULL << m.first.from_sq))) zeroing = true;
+                if (side == 1 && (bitboards[6] & (1ULL << m.first.from_sq))) zeroing = true;
+
+                MoveInfo info = apply_move(m.first);
+                int score;
+                if (experimental_search_enabled() && i > 0) {
+                    score = -negamax_nn(*this, iter_depth - 1, -iter_alpha - 1, -iter_alpha, zeroing, 1, true);
+                    if (score > iter_alpha && score < iter_beta) {
+                        score = -negamax_nn(*this, iter_depth - 1, -iter_beta, -iter_alpha, zeroing, 1, true);
+                    }
+                } else {
+                    score = -negamax_nn(*this, iter_depth - 1, -iter_beta, -iter_alpha, zeroing, 1, true);
+                }
+                undo_move(m.first, info);
+
+                if (score > iterScore) {
+                    iterScore = score;
+                    iterBest = m.first;
+                }
+                if (score > iter_alpha) iter_alpha = score;
+                if (iter_alpha >= iter_beta) break;
+            }
+
+            return {iterBest, iterScore};
+        };
+
+        int iter_alpha = -1000000;
+        int iter_beta = 1000000;
+        if (experimental_search_enabled() && iter_depth > 1) {
+            int window = 40;
+            iter_alpha = std::max(-1000000, bestScore - window);
+            iter_beta = std::min(1000000, bestScore + window);
         }
 
-        std::sort(moves.begin(), moves.end(),
-                  [](const std::pair<Move,int>& a, const std::pair<Move,int>& b) {
-                      return a.second > b.second;
-                  });
+        Move iterBest{0, 0};
+        int iterScore = -1000000;
+        while (true) {
+            auto result = search_root_once(iter_alpha, iter_beta);
+            iterBest = result.first;
+            iterScore = result.second;
 
-        int  iter_alpha = -1000000;
-        int  iter_beta  =  1000000;
-        Move iterBest   = moves[0].first;  // ← after sort, guaranteed legal
-        int  iterScore  = -1000000;
-
-        for (auto& m : moves) {
-            bool zeroing = false;
-            uint64_t opp = (side == 0)
-                ? (bitboards[6]|bitboards[7]|bitboards[8]
-                  |bitboards[9]|bitboards[10]|bitboards[11])
-                : (bitboards[0]|bitboards[1]|bitboards[2]
-                  |bitboards[3]|bitboards[4]|bitboards[5]);
-            if (opp & (1ULL << m.first.to_sq)) zeroing = true;
-            if (side == 0 && (bitboards[0] & (1ULL << m.first.from_sq))) zeroing = true;
-            if (side == 1 && (bitboards[6] & (1ULL << m.first.from_sq))) zeroing = true;
-
-            MoveInfo info = apply_move(m.first);
-            int score = -negamax_nn(*this, iter_depth - 1, -iter_beta, -iter_alpha, zeroing, 1, true);
-            undo_move(m.first, info);
-
-            if (score > iterScore) {
-                iterScore = score;
-                iterBest  = m.first;
+            if (!experimental_search_enabled() || iter_depth == 1) break;
+            if (iterScore <= iter_alpha) {
+                iter_alpha = std::max(-1000000, iter_alpha - 80);
+                continue;
             }
-            if (score > iter_alpha) iter_alpha = score;
+            if (iterScore >= iter_beta) {
+                iter_beta = std::min(1000000, iter_beta + 80);
+                continue;
+            }
+            break;
         }
 
         // ── Check 1: verify iterBest is in legal move list ────────────────
+        auto legal_now = generate_moves_scored();
         bool found_in_legal = false;
-        for (auto& mp : moves) {
+        for (auto& mp : legal_now) {
             if (mp.first.from_sq == iterBest.from_sq &&
                 mp.first.to_sq   == iterBest.to_sq) {
                 found_in_legal = true;
@@ -1936,7 +2152,9 @@ Move Board::search_nn(int max_depth) {
             std::cout << "ILLEGAL ITER BEST BLOCKED depth=" << iter_depth
                       << " from=" << iterBest.from_sq
                       << " to=" << iterBest.to_sq << "\n";
-            iterBest = moves[0].first;  // fallback to first legal
+            if (!legal_now.empty()) {
+                iterBest = legal_now[0].first;
+            }
         }
 
         bestMove  = iterBest;
@@ -1975,6 +2193,16 @@ Move Board::search_nn(int max_depth) {
     }
 
     return bestMove;
+}
+
+Move Board::search_nn_experimental(int max_depth) {
+    int saved = g_experimental_search_override;
+    g_experimental_search_override = 1;
+    decay_history_heuristic();
+    clear_killer_moves();
+    Move best = search_nn(max_depth);
+    g_experimental_search_override = saved;
+    return best;
 }
 //repetition detection:
 void Board::push_position_hash(uint64_t hash) {
