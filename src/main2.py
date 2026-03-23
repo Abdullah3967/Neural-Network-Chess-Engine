@@ -9,10 +9,7 @@ from move import Move
 
 from game import Game  # only for GUI
 
-from board2 import decode_bitboards
-
 import os
-import sys
 from piece import *
 
 # ── Add cppengine to Python module search path ────────────────────────────────
@@ -36,74 +33,50 @@ class MainPvAI:
         pygame.init()
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
         pygame.display.set_caption("Chess: Human vs AI")
+        self.banner_font = pygame.font.SysFont("arial", 34, bold=True)
+        self.banner_subfont = pygame.font.SysFont("arial", 22)
 
         # fast board (Board2) handles moves, valid_move, en passant, game over
         self.board = Board2()
         self.next_player = 'white'
         self.game_over = None
+        self.game_over_message = None
 
         # GUI helper for drawing board, pieces, hover, last move, etc.
         self.gui = Game()   # only use for draw functions
         self.gui.board = self.board
         self.dragger = self.gui.dragger
-    #     self.setup_ep_test()
 
-    #     pygame.time.set_timer(pygame.USEREVENT, 500)
-    
-    # def setup_ep_test(self):
-    #     from piece import Pawn, Rook, King, Bishop, Knight
-        
-    #     # Clear board
-    #     for r in range(8):
-    #         for c in range(8):
-    #             self.board.squares[r][c].piece = None
-        
-    #     # Kings
-    #     self.board.squares[0][6].piece = King('black')
-    #     self.board.squares[0][6].piece.moved = True
-    #     self.board.squares[7][6].piece = King('white')
-    #     self.board.squares[7][6].piece.moved = True
-        
-    #     # White pawns on c5 and e5 — ready to EP capture
-    #     self.board.squares[3][4].piece = Pawn('white')
-    #     self.board.squares[3][4].piece.moved = True
-    #     self.board.squares[3][2].piece = Pawn('white')
-    #     self.board.squares[3][2].piece.moved = True
-        
-    #     # Black pawn on d7 — will double push to d5
-    #     self.board.squares[1][3].piece = Pawn('black')
-    #     self.board.squares[1][3].piece.moved = False
-        
-    #     # Extra pieces — balanced, no mating threats
-    #     self.board.squares[7][0].piece = Rook('white')
-    #     self.board.squares[7][0].piece.moved = False
-    #     self.board.squares[7][1].piece = Bishop('white')
-    #     self.board.squares[7][1].piece.moved = False
-        
-    #     self.board.squares[0][0].piece = Bishop('black')
-    #     self.board.squares[0][0].piece.moved = False
-    #     self.board.squares[2][5].piece = Knight('black')
-    #     self.board.squares[2][5].piece.moved = True
+    def set_game_over_status(self, result):
+        self.game_over = result
 
-    #     self.board.squares[6][5].piece = Pawn('white')
-    #     self.board.squares[6][5].piece.moved = False
-    #     self.board.squares[1][1].piece = Pawn('black')
-    #     self.board.squares[1][1].piece.moved = False
+        if result == "black_wins":
+            self.game_over_message = "Game Over - Engine won by checkmate"
+        elif result == "white_wins":
+            self.game_over_message = "Game Over - You won by checkmate"
+        elif result == "stalemate":
+            self.game_over_message = "Game Over - Stalemate"
+        elif result == "draw_repetition":
+            self.game_over_message = "Game Over - Draw by repetition"
+        else:
+            self.game_over_message = "Game Over"
 
-    #     # Disable castling
-    #     self.board.castling_rights = {
-    #         'white': {'K': False, 'Q': False},
-    #         'black': {'K': False, 'Q': False}
-    #     }
-        
-    #     self.board.white_king_pos = (7, 6)
-    #     self.board.black_king_pos = (0, 6)
-    #     self.board.side_to_move = 'black'
-    #     self.next_player = 'black'
-    #     self.board.en_passant_file = None
-        
-    #     print("EP test: black d7 pawn will double push, white c5/e5 pawns can EP capture")
-    #     print(f"Total pieces: 10")
+    def draw_game_over_banner(self):
+        if not self.game_over_message:
+            return
+
+        overlay = pygame.Surface((WIDTH, 110), pygame.SRCALPHA)
+        overlay.fill((20, 20, 20, 210))
+        rect = overlay.get_rect(center=(WIDTH // 2, HEIGHT // 2))
+        self.screen.blit(overlay, rect)
+
+        title = self.banner_font.render("Game Over", True, (245, 245, 245))
+        title_rect = title.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 18))
+        self.screen.blit(title, title_rect)
+
+        subtitle = self.banner_subfont.render(self.game_over_message.replace("Game Over - ", ""), True, (230, 230, 230))
+        subtitle_rect = subtitle.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 20))
+        self.screen.blit(subtitle, subtitle_rect)
 
     def run(self):
         clock = pygame.time.Clock()
@@ -117,6 +90,8 @@ class MainPvAI:
 
             if self.dragger.dragging:
                 self.dragger.update_blit(self.screen)
+
+            self.draw_game_over_banner()
 
             pygame.display.update()
             clock.tick(60)
@@ -165,9 +140,10 @@ class MainPvAI:
                         self.dragger.undrag_piece()
                         self.gui.play_sound(captured)
 
-                        if self.board.is_game_over():
-                            self.game_over = self.board.is_game_over()
-                            print(f"Game Over: {self.game_over}")
+                        result = self.board.is_game_over()
+                        if result:
+                            self.set_game_over_status(result)
+                            print(f"Game Over: {result}")
                         else:
                             self.next_player = 'black'
                             pygame.event.post(pygame.event.Event(pygame.USEREVENT))
@@ -179,15 +155,7 @@ class MainPvAI:
                 elif event.type == pygame.USEREVENT and self.next_player == 'black' and not self.game_over:
                     print("AI is thinking...")
 
-                    # # Print bitboards BEFORE search
-                    # bbs_before, side_before, _, _ = self.board.to_bitboards()
-                    # print(f"BITBOARDS BEFORE SEARCH (side={side_before}):")
-                    # BB_NAMES = ['WP','WN','WB','WR','WQ','WK','BP','BN','BB','BR','BQ','BK']
-                    # for i, bb in enumerate(bbs_before):
-                    #     if bb != 0:
-                    #         print(f"  {BB_NAMES[i]}: {bin(bb)}")
-
-                    ai_move = find_best_move_cpp_nn_experimental(self.board, depth=8)
+                    ai_move = find_best_move_cpp_nn_experimental(self.board, depth=5)
 
                     if ai_move:
                         promotion = None
@@ -218,76 +186,10 @@ class MainPvAI:
                             piece_name = gui_piece.__class__.__name__
                             if target_piece:
                                 target_name = target_piece.__class__.__name__
-                            #     print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} captures {target_name} ({target_piece.color}) on {to_sq_name}")
-                            # else:
-                            #     print(f"AI move: {piece_name} ({gui_piece.color}) {from_sq_name} -> {to_sq_name}")
-
-                            # print(f"BOARD BEFORE:")
-                            # for r in range(8):
-                            #     for c in range(8):
-                            #         p = self.board.squares[r][c].piece
-                            #         if p:
-                            #             sq_name = file_letters[c] + str(8 - r)
-                            #             print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
 
                             move_obj = Move(gui_initial_sq, gui_final_sq, promotion=promotion)
-                            gui_piece.moves = self.board.ai_calc_moves(init_r, init_c, legal_only=True)
-                            if not self.board.valid_move(gui_piece, move_obj):
-                                print(f"ILLEGAL AI MOVE BLOCKED: {piece_name} ({gui_piece.color}) {from_sq_name} -> {to_sq_name}")
-                                print(f"Board FEN: {self.board.to_fen()}")
-                                print("Python legal moves from source:")
-                                for m in gui_piece.moves:
-                                    src = file_letters[m.initial.col] + str(8 - m.initial.row)
-                                    dst = file_letters[m.final.col] + str(8 - m.final.row)
-                                    print(f"  {src} -> {dst}")
-                                self.game_over = True
-                                continue
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
-                            update_cpp_hash_history(self.board) 
-                            # total = sum(1 for r in range(8) for c in range(8) if self.board.squares[r][c].piece)
-                            # bbs, _, _, _ = self.board.to_bitboards()
-                            # bb_total = sum(bin(bb).count('1') for bb in bbs)
-                            # if total != bb_total:
-                            #     #print(f"BOARD MISMATCH: squares={total} bitboards={bb_total}")
-                            #     # Print all squares with pieces
-                            #     for r in range(8):
-                            #         for c in range(8):
-                            #             p = self.board.squares[r][c].piece
-                            #             if p:
-                            #                 bit = 1 << ((7-r)*8+c)
-                            #                 found_in_bb = any(bbs[i] & bit for i in range(12))
-                            #                 if not found_in_bb:
-                            #                     print(f"  GHOST IN SQUARES: {p.name} {p.color} on {r},{c}")
-
-                            # print(f"BOARD AFTER:")
-                            # for r in range(8):
-                            #     for c in range(8):
-                            #         p = self.board.squares[r][c].piece
-                            #         if p:
-                            #             sq_name = file_letters[c] + str(8 - r)
-                            #             print(f"  {p.__class__.__name__} ({p.color}) on {sq_name}")
-
-                            # # Print bitboards AFTER move
-                            # bbs_after, side_after, _, _ = self.board.to_bitboards()
-                            # print(f"BITBOARDS AFTER MOVE (side={side_after}):")
-                            # for i, bb in enumerate(bbs_after):
-                            #     if bb != 0:
-                            #         print(f"  {BB_NAMES[i]}: {bin(bb)}")
-
-                            # # Ghost pawn check — compare before and after
-                            # wp_before = bin(bbs_before[0]).count('1')
-                            # bp_before = bin(bbs_before[6]).count('1')
-                            # wp_after  = bin(bbs_after[0]).count('1')
-                            # bp_after  = bin(bbs_after[6]).count('1')
-                            
-                            # if wp_after > wp_before:
-                            #     print(f"GHOST WHITE PAWN CREATED: {wp_before} -> {wp_after}")
-                            # if bp_after > bp_before and captured is None:
-                            #     print(f"GHOST BLACK PAWN CREATED: {bp_before} -> {bp_after}")
-                            # if wp_after < wp_before - (1 if captured and captured.color == 'white' else 0):
-                            #     print(f"WHITE PAWN DISAPPEARED: {wp_before} -> {wp_after}")
-
-                            # print(f"Captured: {captured.__class__.__name__ if captured else 'none'}")
+                            update_cpp_hash_history(self.board)
                             self.board.set_en_passant_true(gui_piece)
 
                         # Switch turn
@@ -296,7 +198,7 @@ class MainPvAI:
 
                         result = self.board.is_game_over()
                         if result:
-                            self.game_over = True
+                            self.set_game_over_status(result)
                             if result == "black_wins":
                                 print("Game Over! Black wins!")
                             elif result == "white_wins":

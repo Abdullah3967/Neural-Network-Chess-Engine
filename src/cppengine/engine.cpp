@@ -8,14 +8,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <iomanip> 
-#include <iostream>
-#include <sstream>
-#include <stdexcept>
-#include <cstdint>
-#include <array>
 #include <onnxruntime_cxx_api.h>
 
-#include <vector>
 #include <memory>  
 #include "polyglot_keys.h"
 #include <fstream>
@@ -36,12 +30,6 @@ inline int pop_lsb(uint64_t &bb);
 // -----------------------------
 // Helpers
 // -----------------------------
-// -----------------------------
-static std::string sq_to_str(int sq) {
-    char file = 'a' + (sq % 8);
-    char rank = '1' + (sq / 8);
-    return std::string() + file + rank;
-}
 static bool move_in_list(const Move& m, const std::vector<std::pair<Move,int>>& moves) {
     for (const auto& mp : moves) {
         if (mp.first.from_sq == m.from_sq && mp.first.to_sq == m.to_sq) {
@@ -52,6 +40,7 @@ static bool move_in_list(const Move& m, const std::vector<std::pair<Move,int>>& 
 }
 
 static std::vector<uint64_t> game_history;
+static bool g_out_of_book_announced = false;
 
 static void print_move_list_debug(const char* label,
                                   const std::vector<std::pair<Move,int>>& moves) {
@@ -134,61 +123,6 @@ uint64_t compute_hash(const Board& b) {
 }
 
 
-
-// // ── Search statistics ─────────────────────────────────────────────────────────
-// struct SearchStats {
-//     int nodes       = 0;  // total nodes visited in negamax
-//     int qnodes      = 0;  // quiescence nodes
-//     int beta_cuts   = 0;  // beta cutoffs (pruning)
-//     int tb_hits     = 0;  // TB probe hits (leaf)
-//     int tb_root_hit = 0;  // TB root probe success
-//     int nn_calls    = 0;  // ONNX eval calls
-//     int tt_hits     = 0; //transposition table
-//     void reset() { nodes=qnodes=beta_cuts=tb_hits=tb_root_hit=nn_calls=0; }
-//     void print(double ms) const {
-//         int total = nodes + qnodes;
-//         std::cout << "=== SEARCH STATS ===\n"
-//                   << "  negamax nodes : " << nodes    << "\n"
-//                   << "  quiescence    : " << qnodes   << "\n"
-//                   << "  total nodes   : " << total    << "\n"
-//                   << "  beta cutoffs  : " << beta_cuts << "\n"
-//                   << "   TT hits       : " << tt_hits   << "\n"
-//                   << "  TB leaf hits  : " << tb_hits  << "\n"
-//                   << "  TB root hit   : " << tb_root_hit << "\n"
-//                   << "  NN eval calls : " << nn_calls << "\n"
-//                   << "  time (ms)     : " << ms       << "\n"
-//                   << "  knodes/sec    : " << (total / std::max(ms,1.0) * 1000.0 / 1000.0) << "\n"
-//                   << "====================\n";
-//     }
-// };
-// static SearchStats g_stats;
-
-// struct OnnxStats {
-//     uint64_t calls = 0;
-//     double prep_ms = 0.0;
-//     double run_ms  = 0.0;
-
-//     void reset() {
-//         calls = 0;
-//         prep_ms = 0.0;
-//         run_ms = 0.0;
-//     }
-
-//     void print() const {
-//         std::cout << "=== ONNX STATS ===\n";
-//         std::cout << "  eval calls     : " << calls << "\n";
-//         std::cout << "  prep time (ms) : " << prep_ms << "\n";
-//         std::cout << "  run time (ms)  : " << run_ms << "\n";
-//         std::cout << "  total nn ms    : " << (prep_ms + run_ms) << "\n";
-//         if (calls > 0) {
-//             std::cout << "  avg prep (us)  : " << (prep_ms * 1000.0 / calls) << "\n";
-//             std::cout << "  avg run  (us)  : " << (run_ms * 1000.0 / calls) << "\n";
-//             std::cout << "  avg total(us)  : " << ((prep_ms + run_ms) * 1000.0 / calls) << "\n";
-//         }
-//     }
-// };
-
-// static OnnxStats g_onnx_stats;
 
 // -----------------------------
 // Lazy ONNX runtime accessors
@@ -1929,26 +1863,36 @@ Move Board::search_nn(int max_depth) {
         auto range = find_key_range(poly_book, key);
 
         if (range.first != range.second) {
+            uint16_t best_weight = 0;
+            for (size_t i = range.first; i < range.second; ++i) {
+                best_weight = std::max(best_weight, poly_book[i].weight);
+            }
+
+            std::vector<PolyBookEntry> candidates;
             uint64_t totalWeight = 0;
             for (size_t i = range.first; i < range.second; ++i) {
-                uint64_t adjusted = static_cast<uint64_t>(
-                    std::sqrt(static_cast<double>(poly_book[i].weight)));
-                if (adjusted == 0) adjusted = 1;
-                totalWeight += adjusted;
+                const PolyBookEntry& entry = poly_book[i];
+                if (entry.weight * 100 < best_weight * 60) continue;
+                candidates.push_back(entry);
+                totalWeight += std::max<uint64_t>(1, entry.weight);
             }
-            if (totalWeight == 0) totalWeight = 1;
+
+            if (candidates.empty()) {
+                candidates.push_back(poly_book[range.first]);
+                totalWeight = std::max<uint64_t>(1, poly_book[range.first].weight);
+            }
 
             std::uniform_int_distribution<uint64_t> dist(0, totalWeight - 1);
             uint64_t r = dist(rng);
             uint64_t cumulative = 0;
-            PolyBookEntry chosen = poly_book[range.first];
+            PolyBookEntry chosen = candidates.front();
 
-            for (size_t i = range.first; i < range.second; ++i) {
-                uint64_t adjusted = static_cast<uint64_t>(
-                    std::sqrt(static_cast<double>(poly_book[i].weight)));
-                if (adjusted == 0) adjusted = 1;
-                cumulative += adjusted;
-                if (r < cumulative) { chosen = poly_book[i]; break; }
+            for (const auto& entry : candidates) {
+                cumulative += std::max<uint64_t>(1, entry.weight);
+                if (r < cumulative) {
+                    chosen = entry;
+                    break;
+                }
             }
 
             int to   = (chosen.move >> 0) & 0x3F;
@@ -1963,10 +1907,18 @@ Move Board::search_nn(int max_depth) {
             }
 
             Move m; m.from_sq = from; m.to_sq = to;
-            if (move_in_list(m, root_legal)) return m;
+            if (move_in_list(m, root_legal)) {
+                g_out_of_book_announced = false;
+                return m;
+            }
             std::cout << "BOOK MOVE ILLEGAL BLOCKED: from=" << m.from_sq
                       << " to=" << m.to_sq
                       << " side=" << side << "\n";
+        }
+
+        if (!g_out_of_book_announced) {
+            std::cout << "ENGINE OUT OF BOOK\n";
+            g_out_of_book_announced = true;
         }
     }
 
@@ -2034,6 +1986,8 @@ Move Board::search_nn(int max_depth) {
     // ── 3. Iterative deepening ────────────────────────────────────────────
     Move bestMove{0, 0};
     int  bestScore = -1000000;
+    int  rootNnEval = evaluate_nn();
+    std::cout << "NN ROOT EVAL: " << rootNnEval << "cp\n";
 
     bestMove = root_legal[0].first;  // safe default
 

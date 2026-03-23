@@ -4,13 +4,12 @@ from square import Square
 from piece import *
 from move import Move
 import random
-import numpy as np
-import chess as chess
+
 
  
-# --------------------------
+
 # Zobrist hashing constants
-# --------------------------
+
 PIECE_TYPES = ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King']
 COLORS = ['white', 'black']
 SQUARES = 64  # 8x8 board
@@ -77,100 +76,7 @@ class Board:
 
     
     
-    def apply_move_coords(self, init_r, init_c, fin_r, fin_c):
-        """
-        Self-play helper:
-        Applies a move using coordinates returned by C++ engine or Polyglot book.
-        Safe: handles empty squares, castling, promotion, en-passant, and flips side.
-        Returns True if move applied, False if invalid.
-        """
-
-        # 🔹 Get squares
-        try:
-            initial_sq = self.squares[init_r][init_c]
-            final_sq   = self.squares[fin_r][fin_c]
-        except IndexError:
-            print(f"[WARN] Invalid coordinates {init_r},{init_c} -> {fin_r},{fin_c}")
-            return False
-
-        piece = initial_sq.piece
-
-        # 🔹 If no piece at initial square, try final square (castling/promotion edge cases)
-        if piece is None:
-            piece = final_sq.piece
-            if piece is None:
-                # Optional: search nearby squares (1-cell radius)
-                found = False
-                for dr in [-1,0,1]:
-                    for dc in [-1,0,1]:
-                        r, c = init_r + dr, init_c + dc
-                        if 0 <= r < 8 and 0 <= c < 8:
-                            neighbor = self.squares[r][c].piece
-                            if neighbor is not None:
-                                piece = neighbor
-                                init_r, init_c = r, c
-                                initial_sq = self.squares[init_r][init_c]
-                                found = True
-                                break
-                    if found:
-                        break
-            if piece is None:
-                print(f"[WARN] No piece found at or near {init_r},{init_c}. Skipping move.")
-                return False
-
-        # 🔹 Build move object
-        move_obj = Move(initial_sq, final_sq)
-
-        # 🔹 Handle en-passant manually like in move/apply_move
-        if isinstance(piece, Pawn):
-            if init_c != fin_c and final_sq.isempty():
-                ep_target = self.squares[init_r][fin_c].piece
-                if ep_target is not None:
-                    self.squares[init_r][fin_c].piece = None
-
-        # 🔹 Handle castling like in move/apply_move
-        if isinstance(piece, King):
-            if abs(fin_c - init_c) == 2:
-                if fin_c < init_c:  # queenside
-                    rook_from, rook_to = 0, fin_c + 1
-                else:               # kingside
-                    rook_from, rook_to = 7, fin_c - 1
-                rook = self.squares[init_r][rook_from].piece
-                if isinstance(rook, Rook):
-                    self.squares[init_r][rook_from].piece = None
-                    self.squares[init_r][rook_to].piece = rook
-                    rook.moved = True
-
-            # Always clear castling rights for that color
-            self.castling_rights[piece.color]['K'] = False
-            self.castling_rights[piece.color]['Q'] = False
-
-        # 🔹 Move piece
-        self.squares[fin_r][fin_c].piece = piece
-        self.squares[init_r][init_c].piece = None
-
-        # 🔹 Pawn promotion
-        if isinstance(piece, Pawn) and (fin_r == 0 or fin_r == 7):
-            promoted = self._make_promotion_piece(piece.color, move_obj.promotion)
-            self.squares[fin_r][fin_c].piece = promoted
-            promoted.moved = True
-
-        piece.moved = True
-
-       
-
-        return True
         
-    def generate_legal_moves(self):
-        moves = []
-        color = self.side_to_move
-        for r in range(8):
-            for c in range(8):
-                p = self.squares[r][c].piece
-                if p and p.color == color:
-                    moves.extend(self.ai_calc_moves(r, c, legal_only=True))
-        return moves
-
     def to_fen(self):
         fen_rows = []
 
@@ -331,8 +237,6 @@ class Board:
         final = move.final
         # print(f"move() called: {piece.name} {piece.color} from ({initial.row},{initial.col}) to ({final.row},{final.col})")
         existing = self.squares[final.row][final.col].piece
-        # if existing:
-        #     # print(f"  WARNING: destination already has {existing.name} {existing.color}")
         en_passant_empty = self.squares[final.row][final.col].isempty()
 
         # Remove from origin and place at destination (basic)
@@ -343,15 +247,10 @@ class Board:
         if isinstance(piece, Pawn):
             
             difference = final.col - initial.col
-            # print(f"PAWN MOVE: diff={difference} en_passant_empty={en_passant_empty}")
-            # print(f"  final square piece: {self.squares[final.row][final.col].piece}")
             if difference != 0 and en_passant_empty:
                 target = self.squares[initial.row][initial.col + difference].piece
-                # print(f"  EP removing: {target.name if target else 'NOTHING'} at row={initial.row} col={initial.col + difference}")
                 self.squares[initial.row][initial.col + difference].piece = None
                 self.squares[final.row][final.col].piece = piece
-            # else:
-            #     print(f"  EP branch SKIPPED — calling check_promotion instead")
             self.check_promotion(piece, final, getattr(move, "promotion", None))
         
 
@@ -567,13 +466,9 @@ class Board:
 
         return False
 
-    # ----------------------
+   
     # Apply / undo for search (with castling/en-passant/promotion metadata)
-    # ----------------------
-    # ----------------------
-# Apply / undo moves for AI (robust: en-passant, promotion, castling)
-
-# ----------------------
+   
     def apply_move(self, piece, move):
         self.zobrist ^= ZOBRIST_SIDE  # flip side to move
 
@@ -897,103 +792,7 @@ class Board:
         piece.moves = moves
         return moves
     
-    #     # ----------------------
-    # # Fast copy/clone for AI search
-    # # ----------------------
-    # def copy_from(self, other):
-    #     """
-    #     Deep copy the board state from another Board instance (GUI board) to this board.
-    #     Creates new Square and Piece objects to avoid shared references.
-    #     Correctly rebuilds Zobrist hash from scratch to match copied state.
-    #     """
-    #     # 1️⃣ Create fresh squares
-    #     self.squares = [[Square(r, c) for c in range(COLS)] for r in range(ROWS)]
-        
-    #     # 2️⃣ Reset king positions
-    #     self.white_king = None
-    #     self.black_king = None
-    #     self.white_king_pos = None
-    #     self.black_king_pos = None
-
-    #     # 3️⃣ Copy last move
-    #     self.last_move = other.last_move
-
-    #     # 4️⃣ Copy pieces
-    #     for r in range(ROWS):
-    #         for c in range(COLS):
-    #             p = other.squares[r][c].piece
-    #             if p is None:
-    #                 continue
-
-    #             # New piece object
-    #             cls = type(p)
-    #             new_piece = cls(p.color)
-    #             new_piece.moved = p.moved
-    #             # Pawn en-passant flag
-    #             if isinstance(p, Pawn):
-    #                 new_piece.en_passant = getattr(p, 'en_passant', False)
-
-    #             self.squares[r][c].piece = new_piece
-
-    #             # Track kings
-    #             if isinstance(new_piece, King):
-    #                 if new_piece.color == 'white':
-    #                     self.white_king = new_piece
-    #                     self.white_king_pos = (r, c)
-    #                 else:
-    #                     self.black_king = new_piece
-    #                     self.black_king_pos = (r, c)
-
-    #     # 5️⃣ Copy castling rights
-    #     self.castling_rights = {
-    #         'white': other.castling_rights['white'].copy(),
-    #         'black': other.castling_rights['black'].copy()
-    #     }
-
-    #     # 6️⃣ Copy en-passant file
-    #     self.en_passant_file = other.en_passant_file
-
-    #     # 7️⃣ Recompute Zobrist hash from scratch
-    #     self.zobrist = 0
-    #     for r in range(ROWS):
-    #         for c in range(COLS):
-    #             p = self.squares[r][c].piece
-    #             if p:
-    #                 self.zobrist ^= ZOBRIST_PIECES[(p.__class__.__name__, p.color, r*8+c)]
-
-    #     # Castling rights hashing
-    #     for color in ['white','black']:
-    #         for side in ['K','Q']:
-    #             if self.castling_rights[color][side]:
-    #                 self.zobrist ^= ZOBRIST_CASTLING[(color, side)]
-
-    #     # En-passant file hashing
-    #     if self.en_passant_file is not None:
-    #         self.zobrist ^= ZOBRIST_EN_PASSANT[self.en_passant_file]
-
-    #     # Side to move hashing
-    #     # Assuming 'other.next_player' exists (white/black)
-    #     if getattr(other, 'next_player', 'white') == 'black':
-    #         self.zobrist ^= ZOBRIST_SIDE
-
-    #     # Optional: sanity check for debugging (remove in production)
-    #     # self.integrity_check()
-
-    # # Optional debugging method
-    # def integrity_check(self):
-    #     """
-    #     Ensure no piece appears twice (especially pawns).
-    #     Raises Exception if duplicate found.
-    #     """
-    #     seen = set()
-    #     for r in range(ROWS):
-    #         for c in range(COLS):
-    #             p = self.squares[r][c].piece
-    #             if p is not None:
-    #                 pid = id(p)
-    #                 if pid in seen:
-    #                     raise Exception(f"Duplicate piece detected at {r},{c}")
-    #                 seen.add(pid)
+   
 
 
     def to_bitboards(self):
@@ -1113,47 +912,4 @@ class Board:
     
 
 
-    def bitboards_to_768(bitboards):
-        """
-        bitboards: iterable of 12 uint64 values (python int or numpy uint64)
-        returns: numpy.float32 array shape (768,)
-        mapping: piece_idx*64 + sq (sq 0..63, a1=0 if you use same ordering)
-        """
-        x = np.zeros(12 * 64, dtype=np.float32)
-        for piece_idx, bb in enumerate(bitboards):
-            # bb may be python int
-            b = int(bb)
-            while b:
-                lsb = b & -b
-                sq = (lsb.bit_length() - 1)  # 0..63
-                x[piece_idx * 64 + sq] = 1.0
-                b &= b - 1
-        return x
     
-
-
-        
-
-
-def sq_to_alg(sq):
-    FILES = "abcdefgh"
-    file = FILES[sq % 8]
-    rank = (sq // 8) + 1
-    return f"{file}{rank}"
-
-def decode_bitboards(bitboards):
-    names = [
-        "WP", "WN", "WB", "WR", "WQ", "WK",
-        "BP", "BN", "BB", "BR", "BQ", "BK"
-    ]
-    for i, bb in enumerate(bitboards):
-        bits = []
-        x = bb
-        j = 0
-        while x:
-            if x & 1:
-                bits.append(sq_to_alg(j))
-            x >>= 1
-            j += 1
-        print(f"{names[i]:>3} ({i:2}): {hex(bb)} -> {bits}")
-
