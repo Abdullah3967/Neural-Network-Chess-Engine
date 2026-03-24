@@ -45,39 +45,39 @@ class Board:
     ALL_SLIDING    = ORTH_DIRS + DIAG_DIRS
 
     def __init__(self):
-        # initialize empty squares and metadata
+        # 8 by 8 grid of square objects this is the main board representaation gui uses
         self.squares = [[Square(r, c) for c in range(COLS)] for r in range(ROWS)]
-        self.last_move = None
+        self.last_move = None #last move played for gui highlighting
 
-        # king cache (tuples or None)
+        # king cache so check detection doesnt scan whole board
         self.white_king_pos = None
         self.black_king_pos = None
 
         # populate starting pieces
         self._add_pieces('white')
         self._add_pieces('black')
-        self.zobrist = 0
+        self.zobrist = 0 #zobrist hash fir repetition
         self.castling_rights = {
             'white': {'K': True, 'Q': True},
             'black': {'K': True, 'Q': True}
         }
-        self.en_passant_file = None
+        self.en_passant_file = None #if pawn double pushed this stores file
         self.side_to_move = 'white'
-        self._init_zobrist()
+        self._init_zobrist() #initialise zobrist hash for current position
 
 
         # store king positions for quick lookup
         self.white_king_pos = self.find_king_square('white')
         self.black_king_pos = self.find_king_square('black')
-        self.position_history = []#3 fold repetition
-        self.cpp_hash_history = []
+        self.position_history = []#3 fold repetition python side
+        self.cpp_hash_history = [] # used by c++ side
         self.position_history.append(self.get_position_key())
 
 
     
     
         
-    def to_fen(self):
+    def to_fen(self): #converts board to fen
         fen_rows = []
 
         for r in range(8):
@@ -96,8 +96,8 @@ class Board:
                         "pawn":   "p",
                         "knight": "n",
                         "bishop": "b",
-                        "rook":   "r",  # ← fixed
-                        "queen":  "q",  # ← fixed
+                        "rook":   "r",  
+                        "queen":  "q",  
                         "king":   "k"
                     }
                     ch = letter_map[p.name]
@@ -143,10 +143,10 @@ class Board:
         
 
 
-    # ----------------------
+  
     # Setup helpers
-    # ----------------------
-    def _init_zobrist(self):
+   
+    def _init_zobrist(self): #this gives each position a unique hash so repeated position can be detected quickly
         h = 0
         for r in range(8):
             for c in range(8):
@@ -164,7 +164,7 @@ class Board:
                     h ^= ZOBRIST_CASTLING[(color, side)]
         self.zobrist = h
 
-    def _add_pieces(self, color):
+    def _add_pieces(self, color): # add pieces to board
         row_pawn, row_other = (6,7) if color=='white' else (1,0)
 
         # pawns
@@ -194,15 +194,15 @@ class Board:
         else:
             self.black_king = king
 
-    # ----------------------
-    # Basic public helpers used by GUI / game code
-    # ----------------------
+    
+    # Basic public helpers used by GUI
+  
     def valid_move(self, piece, move):
-        """Return True if move is in piece.moves (piece.moves expected to be set externally)."""
+        #return true if move is in piece.moves (pieces generated move list)
         return move in piece.moves
 
-    def set_en_passant_true(self, piece):
-        """Mark piece as en_passant true and clear for others (same logic as original)."""
+    def set_en_passant_true(self, piece): #clear every en passant flag then mark only this pawn as the one
+       #set en passant true for pawn
         if not isinstance(piece, Pawn):
             return
         for r in range(ROWS):
@@ -213,7 +213,7 @@ class Board:
         piece.en_passant = True
 
     def castling(self, initial, final):
-        """Return True if a king move of 2 files (used by some callers)."""
+        #return true if king moves 2 files only happens with castling
         return abs(initial.col - final.col) == 2
 
     def _make_promotion_piece(self, color, promotion=None):
@@ -224,10 +224,10 @@ class Board:
             return Bishop(color)
         if promo == "r":
             return Rook(color)
-        return Queen(color)
+        return Queen(color) #underpromotion
 
     def check_promotion(self, piece, final, promotion=None):
-        """Promote pawn to Queen if it reached last rank (used by GUI move)."""
+        #promote pawn to a queen
         if isinstance(piece, Pawn) and (final.row == 0 or final.row == 7):
             self.squares[final.row][final.col].piece = self._make_promotion_piece(piece.color, promotion)
     
@@ -235,11 +235,11 @@ class Board:
     def move(self, piece, move, testing=False):
         initial = move.initial
         final = move.final
-        # print(f"move() called: {piece.name} {piece.color} from ({initial.row},{initial.col}) to ({final.row},{final.col})")
+        #save destination for move info
         existing = self.squares[final.row][final.col].piece
         en_passant_empty = self.squares[final.row][final.col].isempty()
 
-        # Remove from origin and place at destination (basic)
+        # Remove from origin and place at destination (basic board update)
         self.squares[initial.row][initial.col].piece = None
         self.squares[final.row][final.col].piece = piece
 
@@ -288,9 +288,9 @@ class Board:
         self.last_move = move
         self.position_history.append(self.get_position_key())
 
-    # ----------------------
+   
     # Game end checks
-    # ----------------------
+   
     def is_checkmate(self, color):
         king = self.white_king if color == 'white' else self.black_king
 
@@ -385,15 +385,15 @@ class Board:
         return count >= 3
 
 
-    # ----------------------
-    # Utility / helpers (attack detection, king lookup)
-    # ----------------------
+    
+    # / helpers (attack detection, king lookup)
+   
     @staticmethod
     def opponent_of(color):
         return 'black' if color == 'white' else 'white'
 
     def find_king_square(self, color):
-        """Return (r,c) position of king if cached or by scan."""
+        # Return (r,c) position of king if cached or by scan.
         attr = 'white_king_pos' if color == 'white' else 'black_king_pos'
         pos = getattr(self, attr, None)
         if pos:
@@ -407,7 +407,7 @@ class Board:
         return None
 
     def square_attacked(self, tr, tc, by_color):
-        """Return True if square (tr,tc) is attacked by side `by_color`."""
+        # Return True if square (tr,tc) is attacked by side `by_color`. 
         # pawn attacks: check pawn source squares
         if by_color == 'white':
             pr = tr + 1
@@ -469,7 +469,8 @@ class Board:
    
     # Apply / undo for search (with castling/en-passant/promotion metadata)
    
-    def apply_move(self, piece, move):
+    def apply_move(self, piece, move): #reversible move path was initally for ai now used in gui
+        #updates board squares castling promotion en passant side to move
         self.zobrist ^= ZOBRIST_SIDE  # flip side to move
 
         moved_pieces = {piece: piece.moved}
@@ -654,9 +655,9 @@ class Board:
 
     
 
-    # ----------------------
-    # Fast legality check for AI (apply/undo)
-    # ----------------------
+    
+    # Fast legality check 
+   
     def ai_in_check(self, piece, move):
         # unpack all four values
         captured, prev_moved, prev_last, moved_pieces = self.apply_move(piece, move)
@@ -678,9 +679,9 @@ class Board:
 
 
 
-    # ----------------------
-    # Fast move generation for AI (legal_only filters by king safety)
-    # ----------------------
+
+    # show moves in gui for piece
+   
     def ai_calc_moves(self, row, col, legal_only=True):
         piece = self.squares[row][col].piece
         if not piece:
@@ -795,23 +796,23 @@ class Board:
    
 
 
-    def to_bitboards(self):
-        """
-        Convert the current board into 12 bitboards (uint64) + side, castling, en-passant.
-        Bitboard mapping:
-        0: White Pawns
-        1: White Knights
-        2: White Bishops
-        3: White Rooks
-        4: White Queens
-        5: White King
-        6: Black Pawns
-        7: Black Knights
-        8: Black Bishops
-        9: Black Rooks
-        10: Black Queens
-        11: Black King
-        """
+    def to_bitboards(self): #main passes current position to cpp engine to evaluate
+        # 
+        # Convert the current board into 12 bitboards (uint64) + side, castling, en-passant.
+        # Bitboard mapping:
+        # 0: White Pawns
+        # 1: White Knights
+        # 2: White Bishops
+        # 3: White Rooks
+        # 4: White Queens
+        # 5: White King
+        # 6: Black Pawns
+        # 7: Black Knights
+        # 8: Black Bishops
+        # 9: Black Rooks
+        # 10: Black Queens
+        # 11: Black King
+        # used by c++
         bitboards = [0] * 12
 
         piece_map = {

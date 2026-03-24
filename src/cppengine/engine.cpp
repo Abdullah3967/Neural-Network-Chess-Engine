@@ -107,16 +107,16 @@ void init_zobrist() {
     zobrist_initialized = true;
 }
 
-uint64_t compute_hash(const Board& b) {
-    uint64_t h = 0;
-    for (int p = 0; p < 12; p++) {
+uint64_t compute_hash(const Board& b) { //we use zobrist hashing to give each chess position a unique hash
+    uint64_t h = 0;//hash=0
+    for (int p = 0; p < 12; p++) { //go through all 12 bitboards
         uint64_t bb = b.bitboards[p];
-        while (bb) {
-            int sq = pop_lsb(bb);
-            h ^= ZOBRIST_PIECE[p][sq];
+        while (bb) {//while this piece still has bitboards on it
+            int sq = pop_lsb(bb);//take one occupied square out using pop lsb
+            h ^= ZOBRIST_PIECE[p][sq];//xor in that piece-square random number
         }
     }
-    if (b.side == 1) h ^= ZOBRIST_SIDE;
+    if (b.side == 1) h ^= ZOBRIST_SIDE;//we need to unclude castling rights as well because that affects position
     h ^= ZOBRIST_CASTLING[b.castling & 0xF];
     if (b.ep_file >= 0) h ^= ZOBRIST_EP[b.ep_file];
     return h;
@@ -180,7 +180,7 @@ static bool use_experimental_search() {
 }
 
 static thread_local int g_experimental_search_override = -1;
-static int g_history_heuristic[2][64][64] = {};
+static int g_history_heuristic[2][64][64] = {}; //histiry heuristic table tracks how often a quiet moves causes good cutoofs
 static thread_local Move g_killer_moves[128][2] = {};
 
 static bool experimental_search_enabled() {
@@ -190,7 +190,7 @@ static bool experimental_search_enabled() {
     return use_experimental_search();
 }
 
-static void decay_history_heuristic() {
+static void decay_history_heuristic() {//used to prevent history from growing forever so one good old move doesnt dominate
     for (int s = 0; s < 2; ++s) {
         for (int from = 0; from < 64; ++from) {
             for (int to = 0; to < 64; ++to) {
@@ -200,20 +200,20 @@ static void decay_history_heuristic() {
     }
 }
 
-static void clear_killer_moves() {
+static void clear_killer_moves() {//reset all killer moves before a new search
     for (int ply = 0; ply < 128; ++ply) {
         g_killer_moves[ply][0] = Move{0, 0};
         g_killer_moves[ply][1] = Move{0, 0};
     }
 }
 
-static bool same_move(const Move& a, const Move& b) {
+static bool same_move(const Move& a, const Move& b) {//compare full moves including promotion piece
     return a.from_sq == b.from_sq &&
            a.to_sq == b.to_sq &&
            a.promotion == b.promotion;
 }
 
-static int piece_type_on_square(const Board& board, int sq) {
+static int piece_type_on_square(const Board& board, int sq) {//returns which piece bitboard occupies a square
     uint64_t mask = 1ULL << sq;
     for (int i = 0; i < 12; ++i) {
         if (board.bitboards[i] & mask) return i;
@@ -233,21 +233,21 @@ static bool is_en_passant_move(const Board& board, const Move& m) {
            to_rank == (board.side == 0 ? 5 : 2);
 }
 
-static bool is_quiet_move(const Board& board, const Move& m) {
+static bool is_quiet_move(const Board& board, const Move& m) {//detect quiet move= not a capture or promotion or en passant
     if (m.promotion != 0) return false;
     if (piece_type_on_square(board, m.to_sq) != -1) return false;
     if (is_en_passant_move(board, m)) return false;
     return true;
 }
 
-static void store_killer_move(int ply, const Move& m) {
+static void store_killer_move(int ply, const Move& m) {//for this ply/half move keep 2 killer moves
     if (ply < 0 || ply >= 128) return;
     if (same_move(g_killer_moves[ply][0], m)) return;
     g_killer_moves[ply][1] = g_killer_moves[ply][0];
     g_killer_moves[ply][0] = m;
 }
 
-static int select_best_remaining(std::vector<std::pair<Move,int>>& moves, int start_idx) {
+static int select_best_remaining(std::vector<std::pair<Move,int>>& moves, int start_idx) {//partial selection sort step 
     int best_idx = start_idx;
     for (int i = start_idx + 1; i < static_cast<int>(moves.size()); ++i) {
         if (moves[i].second > moves[best_idx].second) {
@@ -267,12 +267,12 @@ static void apply_experimental_ordering(Board& board,
                                         bool root = false) {
     for (auto& mp : moves) {
         Move& m = mp.first;
-        if (tt_move.from_sq != tt_move.to_sq && same_move(m, tt_move)) {
+        if (tt_move.from_sq != tt_move.to_sq && same_move(m, tt_move)) { //if tt move give high score and search this first for speed
             mp.second += 1000000;
             continue;
         }
 
-        if (!is_quiet_move(board, m)) {
+        if (!is_quiet_move(board, m)) { //if tactical do not apply quiet move heuristics
             if (m.promotion != 0) mp.second += 2500;
             continue;
         }
@@ -517,10 +517,12 @@ static const int* PST_TABLES[12] = {
 
 
 
-// helper - small popcount (portable)
+
+//count how many 1 bits are there in a 64 bit bitboards
+//in chess this tells us how many squares are occupied in that bitboard 
 static int popcount64(uint64_t x) {
     int c = 0;
-    while (x) { x &= (x - 1); ++c; }
+    while (x) { x &= (x - 1); ++c; } //each loop pops one bit some number of loops = number of set bits
     return c;
 }
 
@@ -544,13 +546,14 @@ inline int mvv_lva_score(int attacker, int victim) {
 }
 
 
-// pop least significant bit
+//remove and return the index of least significant 1 bit in a bitboard
+//standard bitboard trick for iterating through all occupied squares
 inline int pop_lsb(uint64_t &bb) {
     uint64_t lsb = bb & -bb;
 #ifdef _MSC_VER
     unsigned long idx;
-    _BitScanForward64(&idx, bb);
-    bb &= bb - 1;
+    _BitScanForward64(&idx, bb); //find the index of lowest set bits
+    bb &= bb - 1; //clear that bit from the bitboard so the next call gets the piece
     return static_cast<int>(idx);
 #else
     int idx = __builtin_ctzll(bb);
@@ -559,18 +562,19 @@ inline int pop_lsb(uint64_t &bb) {
 #endif
 }
 
-// -----------------------------
+
 // Board interface
-// -----------------------------
+//load python side position into c++ board
+//python already converted gui board into 12 piece bitboards plus metadata
+
 void Board::from_python(const std::array<uint64_t,12>& bb, int s, int cast, int ep) {
-    bitboards = bb;
-    side = s;
-    castling = cast;
+    bitboards = bb;//piece locations
+    side = s;//side to move
+    castling = cast;//castling rights
     ep_file = ep;
-}
-// -----------------------------
-// Apply move (robust version)
-// -----------------------------
+
+
+// Apply move we use this to update bitboards to reflect a move
 Board::MoveInfo Board::apply_move(const Move& m) {
     Board::MoveInfo info{};
     info.from_sq = m.from_sq;
@@ -581,15 +585,16 @@ Board::MoveInfo Board::apply_move(const Move& m) {
     info.castling = false;
     info.captured_piece_type = -1;
     info.captured_piece_bb = 0;
-    info.moving_piece_type = -1;
+    info.moving_piece_type = -1; //save old state for undo can restore it
 
-    // Validate squares BEFORE touching board
+    // Validate squares BEFORE touching board safety check
     if (m.from_sq < 0 || m.from_sq > 63 || m.to_sq < 0 || m.to_sq > 63) {
         std::cerr << "apply_move: invalid square\n";
         std::abort();
     }
 
     // 1) Find moving piece
+    //find which piece bitboard contains the moving piece on from_sq
     int orig_moving = -1;
     for (int i = 0; i < 12; ++i) {
         if (bitboards[i] & (1ULL << m.from_sq)) {
@@ -606,14 +611,14 @@ Board::MoveInfo Board::apply_move(const Move& m) {
         std::cerr << "apply_move: piece on from_sq does not belong to side. from="
                   << m.from_sq << " piece_index=" << orig_moving
                   << " side=" << side << "\n";
-        std::abort();
+        std::abort(); //safety checks there must be a piece on from_sq and it must belong to side to move
     }
     info.moving_piece_type = orig_moving;
 
     // 2) Remove moving piece
-    bitboards[orig_moving] &= ~(1ULL << m.from_sq);
+    bitboards[orig_moving] &= ~(1ULL << m.from_sq);//clear the bit at from_sq
 
-    // 3) Normal capture
+    // 3) Normal capture:if any piece occupies to_sq remove it and record it for undo
     for (int i = 0; i < 12; ++i) {
         if (bitboards[i] & (1ULL << m.to_sq)) {
             info.captured_piece_bb = (1ULL << m.to_sq);
@@ -623,8 +628,8 @@ Board::MoveInfo Board::apply_move(const Move& m) {
         }
     }
 
-   // 4) En-passant
-if ((orig_moving % 6 == 0) &&
+   // 4) En-passant special case destination square is empty so remove the pawn from behind it instead
+if ((orig_moving % 6 == 0) && //moving piece is a pawn
     info.captured_piece_type == -1 &&
     (m.from_sq % 8 != m.to_sq % 8) &&
     ep_file >= 0 &&                              // ← ep must be set
@@ -644,7 +649,7 @@ if ((orig_moving % 6 == 0) &&
     bitboards[cap_type] &= ~(1ULL << cap_sq);
 }
 
-    // 5) Promotion
+    // 5) Promotion if pawn reaches last place it into promoted piece bitboard i.e put a 1 in queen bitboard for queen promotion
     int final_piece_index = orig_moving;
     if (orig_moving % 6 == 0) {
         int rank = m.to_sq / 8;
@@ -733,9 +738,9 @@ if (king_side_castle || queen_side_castle) {
 }
 
 
-// -----------------------------
-// Undo move (robust version)
-// -----------------------------
+
+// Undo move:restore side to move castling rights etc to what they were before apply move
+
 void Board::undo_move(const Move& m, const Board::MoveInfo& info) {
     side ^= 1;
     castling = info.prev_castling;
@@ -786,17 +791,17 @@ void Board::undo_move(const Move& m, const Board::MoveInfo& info) {
 
 
 bool Board::is_square_attacked(int sq, int by_side) const {
-    int base = by_side == 0 ? 0 : 6;
+    int base = by_side == 0 ? 0 : 6; //choose piece set for attacker side
 
     uint64_t attackers;
     uint64_t all = 0;
-    for (int i = 0; i < 12; ++i) all |= bitboards[i];
+    for (int i = 0; i < 12; ++i) all |= bitboards[i]; //build occupancy bitboard used for sliding attack
 
     int r = sq / 8;
     int c = sq % 8;
 
     // Pawns
-    if (by_side == 0) {
+    if (by_side == 0) { //can a white pawn attack this square from one rank below-left or right
         if (r > 0 && c > 0 && (bitboards[0] & (1ULL << (sq - 9)))) return true;
         if (r > 0 && c < 7 && (bitboards[0] & (1ULL << (sq - 7)))) return true;
     } else {
@@ -810,8 +815,8 @@ const int KNIGHT_MOVES[8][2] = {
     {-2,-1},{-2,1},{-1,-2},{-1,2},
     {1,-2},{1,2},{2,-1},{2,1}
 };
-attackers = bitboards[1 + base];
-for (auto& km : KNIGHT_MOVES) {
+attackers = bitboards[1 + base];//pick attacker sides knight bitboard
+for (auto& km : KNIGHT_MOVES) { //for each possible knight offset compute candidate square if a knight is there target square is attacked
     int tr = r + km[0];
     int tc = c + km[1];
     if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
@@ -820,7 +825,7 @@ for (auto& km : KNIGHT_MOVES) {
     }
 }
     // King
-   // King
+   //same as knight use king offset see whether attacker king occupies any attacking square
 const int KING_MOVES[8][2] = {
     {-1,-1},{-1,0},{-1,1},
     {0,-1},        {0,1},
@@ -868,26 +873,27 @@ for (auto& km : KING_MOVES) {
 }
 
 bool Board::in_check(int side_to_check) const {
-    uint64_t king_bb = bitboards[5 + (side_to_check == 0 ? 0 : 6)];
+    uint64_t king_bb = bitboards[5 + (side_to_check == 0 ? 0 : 6)];//get king bitboard for side we checking
     if (!king_bb) return false;
 
-    int king_sq =
+    int king_sq = //find king square
 #ifdef _MSC_VER
         _tzcnt_u64(king_bb);
 #else
         __builtin_ctzll(king_bb);
 #endif
 
-    return is_square_attacked(king_sq, side_to_check ^ 1);
+    return is_square_attacked(king_sq, side_to_check ^ 1); //is king_square attacked by opponent?
 }
 
 
 
 std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
-    check_board_integrity(*this, "generate_moves_scored");
-    std::vector<std::pair<Move,int>> legal;
+    check_board_integrity(*this, "generate_moves_scored");//sanity check the bitboards
+    std::vector<std::pair<Move,int>> legal;//this returns move itself and a score used for ordering in search
+    //score doesnt mean eval of move just seatch this move earlier or later
 
-    int base = side == 0 ? 0 : 6;
+    int base = side == 0 ? 0 : 6; //pick out side to moves's pieces bitboards
     uint64_t pawns   = bitboards[0 + base];
     uint64_t knights = bitboards[1 + base];
     uint64_t bishops = bitboards[2 + base];
@@ -895,32 +901,33 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     uint64_t queens  = bitboards[4 + base];
     uint64_t king    = bitboards[5 + base];
 
-    uint64_t all_pieces = 0;
+    uint64_t all_pieces = 0; // build occupancy bitboards:all occupied squares stm occupied opponent occupied
     for (int i = 0; i < 12; ++i) all_pieces |= bitboards[i];
     uint64_t own_pieces = 0;
     for (int i = base; i < base + 6; ++i) own_pieces |= bitboards[i];
     uint64_t opp_pieces = all_pieces & ~own_pieces;
 
-    uint64_t opp_king_bb = (side == 0) ? bitboards[11] : bitboards[5];
-    bool king_in_check = in_check(side);
+    uint64_t opp_king_bb = (side == 0) ? bitboards[11] : bitboards[5];//track opponent king
+    bool king_in_check = in_check(side);//rememeber whetehr stm king currently in check
 
-    auto score_move = [&](int from_sq, int to_sq) -> int {
+    auto score_move = [&](int from_sq, int to_sq) -> int {//we use this for ordering
         int captured_type = -1, attacker_type = -1;
         for (int i = 0; i < 12; ++i){
             if (bitboards[i] & (1ULL<<to_sq)) captured_type = i;
             if (bitboards[i] & (1ULL<<from_sq)) attacker_type = i;
         }
         return (captured_type != -1 && attacker_type != -1)
-            ? mvv_lva_score(attacker_type, captured_type) : 0;
-    };
+            ? mvv_lva_score(attacker_type, captured_type) : 0; //captures get mvv lva score quiet moves get 0
+    }; // so if pawn takes queen that will get higher score we need to explore that first over a quiet move
 
    int king_sq;
 #ifdef _MSC_VER
     _BitScanForward64((unsigned long*)&king_sq, king);
 #else
     king_sq = __builtin_ctzll(king);
-#endif
-
+#endif //find king square so we can detect pinned/sensitive pieces nearby
+     
+//mark the fitst blocker on each ray from our king moving these pieces may expose check so we need strict testing
     uint64_t sensitive = 0ULL;
 
     const int ORTH_DIRS[4][2] = {{-1,0},{1,0},{0,-1},{0,1}};
@@ -938,10 +945,10 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     for(auto &d:ORTH_DIRS) add_ray(d[0],d[1]);
     for(auto &d:DIAG_DIRS) add_ray(d[0],d[1]);
 
-    auto try_move = [&](int from,int to){
+    auto try_move = [&](int from,int to){//try move helper for speed if we are not in check and piece is not sensitive add it
         if (!king_in_check && !(sensitive & (1ULL<<from))) {
             legal.push_back({Move{from,to}, score_move(from,to)});
-        } else {
+        } else { //or axtually make the move see if king in check undo it
             MoveInfo info = apply_move(Move{from,to});
             if (!in_check(side^1))
                 legal.push_back({Move{from,to}, score_move(from,to)});
@@ -949,7 +956,7 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
         }
     };
 
-    // Pawns
+    // Pawns generate pawn pushes single double en passant
     int push_dir = side==0 ? 8 : -8;
     int start_rank = side==0 ? 1 : 6;
     uint64_t temp = pawns;
@@ -980,6 +987,7 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
     }
 
     // Knights
+    //for each knight try all 8 knight knight jumps skipping occupied skipping king capturing moves
     const int KN[8][2]={{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}};
     temp = knights;
     while(temp){
@@ -996,7 +1004,7 @@ std::vector<std::pair<Move,int>> Board::generate_moves_scored() {
 
    
 // King normal moves
-// =============================
+// we have to be careful here so always use apply move undo move
 const int KDIR[8][2] = {
     {-1,-1},{-1,0},{-1,1},
     {0,-1},        {0,1},
@@ -1032,7 +1040,7 @@ while (temp) {
 
 // =============================
 // Castling 
-// =============================
+//gen castiling moves if rights exist path empty and squares passing not in check
 if (!king_in_check) {
 
     // Get actual king square
@@ -1129,7 +1137,7 @@ if (!king_in_check) {
     return legal;
 }
 std::vector<std::pair<Move,int>> Board::generate_tactical_moves_scored() {
-    std::vector<std::pair<Move,int>> tactical;
+    std::vector<std::pair<Move,int>> tactical;//same as gen but only for tactical moves used by quiescence
 
     int base = side == 0 ? 0 : 6;
     uint64_t pawns   = bitboards[0 + base];
@@ -1394,154 +1402,22 @@ int Board::evaluate() {
 }
 
 
-// -----------------------------
-// Quiescence search with delta pruning
-// -----------------------------
-int quiescence(Board &board, int alpha, int beta) {
-    int stand_pat = board.evaluate();
-
-    // Delta pruning: only allow a small margin for negative captures
-    constexpr int DELTA_MARGIN = 100; // pawn value, tweak if needed
-
-    if (stand_pat + DELTA_MARGIN < alpha)
-        return alpha;
-
-    if (stand_pat >= beta)
-        return beta;
-    if (alpha < stand_pat)
-        alpha = stand_pat;
-
-    // Generate all moves
-    auto moves_scored = board.generate_moves_scored();
-
-    for (auto &m_pair : moves_scored) {
-        Move &m = m_pair.first;
-        Board::MoveInfo info = board.apply_move(m);
-
-        bool is_capture_or_promo = info.captured_piece_type != -1 || info.promotion != -1;
-        if (is_capture_or_promo) {
-            int score = -quiescence(board, -beta, -alpha);
-            board.undo_move(m, info);
-
-            if (score >= beta)
-                return beta;
-            if (score > alpha)
-                alpha = score;
-        } else {
-            board.undo_move(m, info);
-        }
-    }
-
-    return alpha;
-}
-
-// -----------------------------
-// Negamax with quiescence at leaf nodes
-// -----------------------------
-int negamax(Board &board, int depth, int alpha, int beta) {
-    if (depth == 0)
-        return quiescence(board, alpha, beta);
-
-    int maxEval = -1000000;
-
-    auto moves_scored = board.generate_moves_scored();
-
-    // Sort moves by descending MVV-LVA score
-    std::sort(moves_scored.begin(), moves_scored.end(),
-              [](const std::pair<Move,int> &a, const std::pair<Move,int> &b) {
-                  return a.second > b.second;
-              });
-
-    for (auto &m_pair : moves_scored) {
-    Move &m = m_pair.first;
-    Board::MoveInfo info = board.apply_move(m);
-
-    int eval;
-    try {
-        eval = -negamax(board, depth - 1, -beta, -alpha);
-    } catch (...) {
-        board.undo_move(m, info);
-        throw;
-    }
-
-    board.undo_move(m, info);
-
-    if (eval > maxEval) maxEval = eval;
-    if (eval > alpha) alpha = eval;
-    if (alpha >= beta) break;
-}
-
-
-    return maxEval;
-}
-
-// -----------------------------
-// Search with quiescence integrated
-// -----------------------------
-Move Board::search(int depth) {
-    auto moves = generate_moves_scored();
-    if (moves.empty()) return Move{0,0};
-
-    Move bestMove = moves[0].first;
-    int bestScore = -1000000;
-
-    for (auto &m : moves) {
-        Board::MoveInfo info = apply_move(m.first);
-        int score = -negamax(*this, depth - 1, -1000000, 1000000);
-        undo_move(m.first, info);
-
-        if (score > bestScore) {
-            bestScore = score;
-            bestMove = m.first;
-        }
-    }
-    return bestMove;
-}
-
-Move Board::search_iterative(int max_depth) {
-    Move bestMove = {0, 0};
-    int bestScore = -1000000;
-
-    for (int depth = 1; depth <= max_depth; ++depth) {
-        auto moves = generate_moves_scored();
-        if (moves.empty()) break;
-
-        Move currentBest = moves[0].first;
-        int currentBestScore = -1000000;
-
-        for (auto &m : moves) {
-            Board::MoveInfo info = apply_move(m.first);
-            int score = -negamax(*this, depth - 1, -1000000, 1000000);
-            undo_move(m.first, info);
-
-            if (score > currentBestScore) {
-                currentBestScore = score;
-                currentBest = m.first;
-            }
-        }
-
-        bestMove = currentBest;
-        bestScore = currentBestScore;
-    }
-
-    return bestMove;
-}
 float Board::evaluate_onnx() const {
-    auto& session = get_session();
+    auto& session = get_session(); //get onnx session: which model file is loaded how to run inference
 
-    static constexpr std::array<int64_t, 2> board_shape{1, 768};
-    static constexpr std::array<int64_t, 2> stm_shape{1, 1};
+    static constexpr std::array<int64_t, 2> board_shape{1, 768}; //a 12 by 64 binary board tensor flattened to 768 values
+    static constexpr std::array<int64_t, 2> stm_shape{1, 1}; //side to mive tesnsor
     static constexpr std::array<const char*, 2> input_names{"board", "stm"};
     static constexpr std::array<const char*, 1> output_names{"eval"};
 
     auto prep_start = std::chrono::high_resolution_clock::now();
 
     // Fixed-size stack buffers instead of heap vectors
-    std::array<float, 768> board_tensor{};
-    std::array<float, 1> stm_tensor_val{};
+    std::array<float, 768> board_tensor{};//this creates neural input board representation
+    std::array<float, 1> stm_tensor_val{};//side to move input
 
-    // Fill only occupied squares using bit scans
-    for (int piece = 0; piece < 12; ++piece) {
+    // Fill only occupied squares using bit scans convert bitboards to tensor
+    for (int piece = 0; piece < 12; ++piece) { //loop through all 12 piece bitboards
         uint64_t bb = bitboards[piece];
         while (bb) {
             int sq;
@@ -1550,14 +1426,14 @@ float Board::evaluate_onnx() const {
             _BitScanForward64(&idx, bb);
             sq = static_cast<int>(idx);
 #else
-            sq = __builtin_ctzll(bb);
+            sq = __builtin_ctzll(bb); //find lowest set bit indext
 #endif
-            board_tensor[piece * 64 + sq] = 1.0f;
-            bb &= (bb - 1);
+            board_tensor[piece * 64 + sq] = 1.0f; // reserve a block of 64 inputs for each piece type/colour
+            bb &= (bb - 1);//inside that block mark occupied squares as 1
         }
     }
 
-    stm_tensor_val[0] = (side == 0) ? 1.0f : 0.0f;
+    stm_tensor_val[0] = (side == 0) ? 1.0f : 0.0f; //encode side to mmove
 
     Ort::Value board_tensor_ort = Ort::Value::CreateTensor<float>(
         get_memory_info(),
@@ -1565,7 +1441,7 @@ float Board::evaluate_onnx() const {
         board_tensor.size(),
         board_shape.data(),
         board_shape.size()
-    );
+    );//wrap raw input arrays as onnx runtime tensors
 
     Ort::Value stm_tensor_ort = Ort::Value::CreateTensor<float>(
         get_memory_info(),
@@ -1583,7 +1459,7 @@ float Board::evaluate_onnx() const {
     auto prep_end = std::chrono::high_resolution_clock::now();
     auto run_start = prep_end;
 
-    auto output_tensors = session.Run(
+    auto output_tensors = session.Run( //run session sends board stm and get back eval
         get_run_options(),
         input_names.data(),
         input_tensors.data(),
@@ -1599,43 +1475,48 @@ float Board::evaluate_onnx() const {
     // g_onnx_stats.run_ms  += std::chrono::duration<double, std::milli>(run_end - run_start).count();
 
     float* out_ptr = output_tensors.front().GetTensorMutableData<float>();
-    return *out_ptr;
+    return *out_ptr; //read output returns a single float evaluation
 }
 
 
 
 int Board::evaluate_nn() const {
     // g_stats.nn_calls++;
-    float raw = evaluate_onnx();  // white-perspective
+    float raw = evaluate_onnx();  // model outputs score for white-perspective
     if (side == 1) raw = -raw;    // invert for black to move
-    return static_cast<int>(raw * 1000.0f);
+    return static_cast<int>(raw * 1000.0f); //rescale float into integer like centipawn score
 }
-int quiescence_nn(Board &board, int alpha, int beta, 
-                  int stand_pat_override = -999999, int qs_depth = 3) {
+
+int quiescence_nn(Board &board, int alpha, int beta, int stand_pat_override = -999999, int qs_depth = 3){
+    //tactical extension search that happens after we reach depth 0 in normal search
+    //if we stop at fixed depth in tactical position eval could be misleading
+                   
     // g_stats.qnodes++;
     int stand_pat = (stand_pat_override != -999999) 
                   ? stand_pat_override 
                   : board.evaluate();  
+                  //static score of current position before exploring tactical continuations
 
-    if (qs_depth == 0) return stand_pat;  
+    if (qs_depth == 0) return stand_pat;//safety cap to prevent quisence from exploding  
 
     constexpr int DELTA_MARGIN = 100;
-    if (stand_pat + DELTA_MARGIN < alpha) return alpha;
+    if (stand_pat + DELTA_MARGIN < alpha) return alpha;//even if we gain a small tactical amount position too bad to enter
     if (stand_pat >= beta) return beta;
     if (alpha < stand_pat) alpha = stand_pat;
+    //if it already fails high or is clearly too low to matter prune early
 
     auto moves_scored = experimental_search_enabled()
-        ? board.generate_tactical_moves_scored()
+        ? board.generate_tactical_moves_scored()//only generate tactical moves for speed
         : board.generate_moves_scored();
 
     if (moves_scored.empty()) {
         bool in_check = board.in_check(board.side);
         return in_check ? -90000 : alpha;
-    }
+    }// if no moves remain either the side is in check(bad pos) or position is quiet return
 
     for (auto &m_pair : moves_scored) {
         Move &m = m_pair.first;
-        Board::MoveInfo info = board.apply_move(m);
+        Board::MoveInfo info = board.apply_move(m);// for each tactical candidate apply move searcg deeeper undo move
 
         bool is_capture_or_promo = info.captured_piece_type != -1 || info.promotion != -1;
         if (experimental_search_enabled() || is_capture_or_promo) {
@@ -1654,23 +1535,23 @@ int negamax_nn(Board &board, int depth, int alpha, int beta,bool lastMoveWasZero
                 
     // g_stats.nodes++;
 
-   // ── TT probe ─────────────────────────────────────────────────────────
-uint64_t hash = compute_hash(board);
-// ── Repetition detection ──────────────────────────────────────────────
+   // ── TT probe
+uint64_t hash = compute_hash(board);//hash current position for tt and repetition
+// ── Repetition detection
 int repeat_count = 0;
 for (const auto& h : game_history) {
     if (h == hash) repeat_count++;
 }
-if (repeat_count >= 2) return 0;  // third repetition = draw
+if (repeat_count >= 2) return 0;  // third repetition = draw return score =0
 
-int tt_idx = hash & (TT_SIZE - 1);
+int tt_idx = hash & (TT_SIZE - 1);//hash to index tt table
 TTEntry& tte = tt[tt_idx];
 Move tt_move{0, 0};
 
-if (tte.hash == hash && tte.depth >= depth && tte.generation == tt_generation) {
+if (tte.hash == hash && tte.depth >= depth && tte.generation == tt_generation) {//check whether tt entry is for same position deep enough to be useful
     // g_stats.tt_hits++;
 
-    // Verify stored move belongs to current side before trusting score
+    // Verify stored move belongs to current side before trusting score safetu check
     uint64_t own = (board.side == 0)
         ? (board.bitboards[0]|board.bitboards[1]|board.bitboards[2]
           |board.bitboards[3]|board.bitboards[4]|board.bitboards[5])
@@ -1692,7 +1573,7 @@ if (tte.hash == hash && tte.depth >= depth && tte.generation == tt_generation) {
 if (tte.hash == hash) {
     Move candidate;
     candidate.from_sq = tte.from;
-    candidate.to_sq   = tte.to;
+    candidate.to_sq   = tte.to; //even when tt score is not reusable kepp the tt for move ordering
 
     uint64_t own = (board.side == 0)
         ? (board.bitboards[0]|board.bitboards[1]|board.bitboards[2]
@@ -1714,7 +1595,7 @@ if (tte.hash == hash) {
         if (wdl != -99) {
             // g_stats.tb_hits++;
             return wdl_to_score(wdl, depth);
-        }
+        } //if position is inside tb size use the exact tb result
     }
 }
 if (depth == 0) {
@@ -1725,9 +1606,9 @@ if (depth == 0) {
     int pst     = board.evaluate();
     int blended = (nn * 6 + pst * 4) / 10;  
     return quiescence_nn(board, alpha, beta, blended);
-}
+} // so experimental we use pure nn at leaf nodes so nn has final say
     
-//    // ── Null Move Pruning ─────────────────────────────────────────────────
+//    // ── Null Move Pruning if this position is so good we can skip a move then this branch is good enough to cut off
 bool in_check = board.in_check(board.side);
 if (nullMoveAllowed && !in_check && depth >= 3) {
     int saved_ep = board.ep_file;  // ← save first
@@ -1758,7 +1639,7 @@ if (nullMoveAllowed && !in_check && depth >= 3) {
 
     // ── TT move ordering ─────────────────────────────────────────────────
     if (experimental_search_enabled()) {
-        apply_experimental_ordering(board, moves_scored, tt_move, ply);
+        apply_experimental_ordering(board, moves_scored, tt_move, ply);//order moves so most promising moves are seen first
     } else {
         if (tt_move.from_sq != tt_move.to_sq) {
             for (auto& mp : moves_scored) {
@@ -1784,7 +1665,7 @@ if (nullMoveAllowed && !in_check && depth >= 3) {
         Move &m = m_pair.first;
         move_count++;
 
-        bool zeroing = false;
+        bool zeroing = false;//we use zeroing moves for 50 move draws etc
         uint64_t opp = (board.side == 0)
             ? (board.bitboards[6]|board.bitboards[7]|board.bitboards[8]
               |board.bitboards[9]|board.bitboards[10]|board.bitboards[11])
@@ -1798,7 +1679,9 @@ if (nullMoveAllowed && !in_check && depth >= 3) {
         Board::MoveInfo info = board.apply_move(m);
         int eval = -1000000;
 
-        if (experimental_search_enabled()) {
+        if (experimental_search_enabled()) {// Experimental path uses LMR + null-window re-search:
+// late quiet moves are searched more cheaply unless they improve alpha.
+
             bool do_lmr = depth >= 3 && move_count >= 4 && quiet_move && !in_check;
             if (move_count == 1) {
                 eval = -negamax_nn(board, depth - 1, -beta, -alpha, zeroing, ply + 1, true);
@@ -1849,21 +1732,21 @@ if (nullMoveAllowed && !in_check && depth >= 3) {
 }
 
 Move Board::search_nn(int max_depth) {
-    tt_generation++;
-    init_zobrist();
+    tt_generation++; //start a new tt for this search
+    init_zobrist(); //init zobrist keys
     // g_stats.reset();
     // g_onnx_stats.reset();
     auto t0 = std::chrono::high_resolution_clock::now();
-    auto root_legal = generate_moves_scored();
+    auto root_legal = generate_moves_scored(); //gen root legal moves
     if (root_legal.empty()) return Move{0, 0};
 
     // ── 1. Opening book ───────────────────────────────────────────────────
     if (!poly_book.empty()) {
-        uint64_t key = compute_polyglot_key(bitboards, side, castling, ep_file);
+        uint64_t key = compute_polyglot_key(bitboards, side, castling, ep_file); //compute polyglot key for current position and consult book
         auto range = find_key_range(poly_book, key);
 
         if (range.first != range.second) {
-            uint16_t best_weight = 0;
+            uint16_t best_weight = 0; //highest weight move i.e move playes most times in that position
             for (size_t i = range.first; i < range.second; ++i) {
                 best_weight = std::max(best_weight, poly_book[i].weight);
             }
@@ -1872,7 +1755,7 @@ Move Board::search_nn(int max_depth) {
             uint64_t totalWeight = 0;
             for (size_t i = range.first; i < range.second; ++i) {
                 const PolyBookEntry& entry = poly_book[i];
-                if (entry.weight * 100 < best_weight * 60) continue;
+                if (entry.weight * 100 < best_weight * 60) continue; //have some variety but still strong moves
                 candidates.push_back(entry);
                 totalWeight += std::max<uint64_t>(1, entry.weight);
             }
@@ -1893,10 +1776,10 @@ Move Board::search_nn(int max_depth) {
                     chosen = entry;
                     break;
                 }
-            }
+            } //this is random but random aming strong book moves so we have variety but not useless moves
 
             int to   = (chosen.move >> 0) & 0x3F;
-            int from = (chosen.move >> 6) & 0x3F;
+            int from = (chosen.move >> 6) & 0x3F; //decode polyglot move
 
             bool is_king_move = false;
             if (bitboards[5]  & (1ULL << from)) is_king_move = true;
@@ -1904,7 +1787,7 @@ Move Board::search_nn(int max_depth) {
             if (is_king_move) {
                 if (to == from + 3) to = from + 2;
                 if (to == from - 4) to = from - 2;
-            }
+            } //adjust for castling because polylgot encodes castling differently
 
             Move m; m.from_sq = from; m.to_sq = to;
             if (move_in_list(m, root_legal)) {
@@ -1913,17 +1796,17 @@ Move Board::search_nn(int max_depth) {
             }
             std::cout << "BOOK MOVE ILLEGAL BLOCKED: from=" << m.from_sq
                       << " to=" << m.to_sq
-                      << " side=" << side << "\n";
+                      << " side=" << side << "\n"; //book move has to be legal just a safetu check
         }
 
         if (!g_out_of_book_announced) {
-            std::cout << "ENGINE OUT OF BOOK\n";
+            std::cout << "ENGINE OUT OF BOOK\n"; //out of book
             g_out_of_book_announced = true;
         }
     }
 
     // ── 2. TB root probe ──────────────────────────────────────────────────
-    if (TB_LARGEST > 0) {
+    if (TB_LARGEST > 0) { //tablebase positions
         uint64_t all = bitboards[0]|bitboards[1]|bitboards[2]|bitboards[3]
                       |bitboards[4]|bitboards[5]|bitboards[6]|bitboards[7]
                       |bitboards[8]|bitboards[9]|bitboards[10]|bitboards[11];
@@ -1991,12 +1874,12 @@ Move Board::search_nn(int max_depth) {
 
     bestMove = root_legal[0].first;  // safe default
 
-    for (int iter_depth = 1; iter_depth <= max_depth; iter_depth++) {
+    for (int iter_depth = 1; iter_depth <= max_depth; iter_depth++) { //iter deepening loop search increasing depths so each iteration improves move ordering
         auto search_root_once = [&](int iter_alpha, int iter_beta) -> std::pair<Move, int> {
             auto moves = generate_moves_scored();
             if (moves.empty()) return {Move{0, 0}, -1000000};
 
-            uint64_t root_hash = compute_hash(*this);
+            uint64_t root_hash = compute_hash(*this); // this reuses tt best move at root for better ordering
             int      root_idx  = root_hash & (TT_SIZE - 1);
             TTEntry& root_tte  = tt[root_idx];
             Move root_tt_move{0, 0};
@@ -2065,7 +1948,7 @@ Move Board::search_nn(int max_depth) {
             return {iterBest, iterScore};
         };
 
-        int iter_alpha = -1000000;
+        int iter_alpha = -1000000;//instead of searching huge window start near previous iterations score for speed
         int iter_beta = 1000000;
         if (experimental_search_enabled() && iter_depth > 1) {
             int window = 40;

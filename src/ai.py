@@ -45,7 +45,7 @@ def find_best_move_cpp_nn_experimental(gui_board, depth=5):
     return move
 
 
-def update_cpp_hash_history(gui_board):
+def update_cpp_hash_history(gui_board): #3 fold repetition
     bitboards, side, castling, ep_file = gui_board.to_bitboards()
     tmp = cpp_engine.Board()
     tmp.from_python(bitboards, side, castling, ep_file)

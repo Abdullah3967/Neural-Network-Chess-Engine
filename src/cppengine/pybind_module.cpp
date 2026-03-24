@@ -39,28 +39,6 @@ PYBIND11_MODULE(cpp_engine, m) {
              py::arg("bitboards"), py::arg("side"),
              py::arg("castling"), py::arg("ep_file"))
 
-        .def("search", [](Board &b, int depth) {
-            Move m = b.search(depth);
-            auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
-            auto [to_row, to_col]     = sq_to_rowcol(m.to_sq);
-
-            from_row = 7 - from_row;
-            to_row   = 7 - to_row;
-
-            return py::make_tuple(from_row, from_col, to_row, to_col, promo_to_python(m.promotion));
-        }, py::arg("depth"))
-
-        .def("search_iterative", [](Board &b, int max_depth) {
-            Move m = b.search_iterative(max_depth);
-            auto [from_row, from_col] = sq_to_rowcol(m.from_sq);
-            auto [to_row, to_col]     = sq_to_rowcol(m.to_sq);
-
-            from_row = 7 - from_row;
-            to_row   = 7 - to_row;
-
-            return py::make_tuple(from_row, from_col, to_row, to_col, promo_to_python(m.promotion));
-        }, py::arg("max_depth"))
-
         .def("search_nn", [](Board &b, int depth) {
             Move m = b.search_nn(depth);
             auto [from_row, from_col] = sq_to_rowcol(m.from_sq);

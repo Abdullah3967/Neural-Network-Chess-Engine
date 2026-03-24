@@ -3,7 +3,7 @@ import pygame
 import sys
 
 from constants import *
-from board2 import Board as Board2  # fast board with move logic added
+from board2 import Board as Board2 
 from square import Square
 from move import Move
 
@@ -18,13 +18,12 @@ sys.path.insert(0, cppengine_path)
 os.environ['PATH'] = cppengine_path + os.pathsep + os.environ['PATH']
 
 import cpp_engine  # now should load properlyy
-from ai import find_best_move_cpp_nn
 from ai import *
 
-cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\M11.2.bin")
+cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\M11.2.bin") #opening book
 # cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Cerebellum_Light_Poly.bin")
 # cpp_engine.init_book(r"C:\Users\Moham\Downloads\Chess AI\src\cppengine\Titans.bin")
-cpp_engine.init_tb(r"C:\Users\Moham\Downloads\syzygy345")
+cpp_engine.init_tb(r"C:\Users\Moham\Downloads\syzygy345") #tablebase
 print(f"TB largest: {cpp_engine.tb_largest()} pieces")
 
 
@@ -105,13 +104,13 @@ class MainPvAI:
                 # -------------------
                 # HUMAN MOVE (white)
                 # -------------------
-                if event.type == pygame.MOUSEBUTTONDOWN and self.next_player == 'white':
+                if event.type == pygame.MOUSEBUTTONDOWN and self.next_player == 'white': #only allow dragging when whites turn
                     self.dragger.update_mouse(event.pos)
                     r, c = self.dragger.mouseY // square_size, self.dragger.mouseX // square_size
                     square = self.board.squares[r][c]
-                    if square.has_piece() and square.piece.color == 'white':
+                    if square.has_piece() and square.piece.color == 'white': #only white pieces can be moved
                         # calculate legal moves using fast AI method
-                        square.piece.moves = self.board.ai_calc_moves(r, c, legal_only=True)
+                        square.piece.moves = self.board.ai_calc_moves(r, c, legal_only=True) # before dragging calculate piece legal moves and show them
                         self.dragger.save_initial(event.pos)
                         self.dragger.drag_piece(square.piece)
 
@@ -134,13 +133,13 @@ class MainPvAI:
                     if self.board.valid_move(self.dragger.piece, move):
                         captured = self.board.squares[r][c].has_piece()
                         self.board.move(self.dragger.piece, move)
-                        update_cpp_hash_history(self.board)
+                        update_cpp_hash_history(self.board) # c++ engine repitition
                         self.board.set_en_passant_true(self.dragger.piece)
                         self.board.side_to_move = 'black'
                         self.dragger.undrag_piece()
                         self.gui.play_sound(captured)
 
-                        result = self.board.is_game_over()
+                        result = self.board.is_game_over() #check game over after move
                         if result:
                             self.set_game_over_status(result)
                             print(f"Game Over: {result}")
@@ -155,27 +154,38 @@ class MainPvAI:
                 elif event.type == pygame.USEREVENT and self.next_player == 'black' and not self.game_over:
                     print("AI is thinking...")
 
-                    ai_move = find_best_move_cpp_nn_experimental(self.board, depth=5)
+                    # ai.py converts the Python board into bitboards, runs the C++ search,
+                    # and returns a GUI-friendly move tuple.
+                    ai_move = find_best_move_cpp_nn_experimental(self.board, depth=8)
 
                     if ai_move:
                         promotion = None
+                        # The engine may return either a normal 4-field move or
+                        # a 5-field move when promotion information is included.
                         if len(ai_move) >= 5:
                             init_r, init_c, fin_r, fin_c, promotion = ai_move
                         else:
                             init_r, init_c, fin_r, fin_c = ai_move
 
+                        # Convert matrix coordinates into human-readable chess squares
+                        # just for logging and safety diagnostics.
                         file_letters = 'abcdefgh'
                         from_sq_name = file_letters[init_c] + str(8 - init_r)
                         to_sq_name   = file_letters[fin_c]  + str(8 - fin_r)
 
+                        # Look up the live GUI-board squares and piece objects that
+                        # correspond to the move returned by the C++ engine.
                         gui_initial_sq = self.board.squares[init_r][init_c]
                         gui_final_sq   = self.board.squares[fin_r][fin_c]
                         gui_piece      = gui_initial_sq.piece
                         target_piece   = gui_final_sq.piece
 
+                        # Safety check: if the returned source square is empty,
+                        # something is out of sync, so skip the move.
                         if gui_piece is None:
                             print(f"WARNING: No piece at {from_sq_name} — skipping AI move.")
                         else:
+                            # Safety check: this branch is only for black AI moves.
                             if gui_piece.color != 'black':
                                 print(f"ILLEGAL AI MOVE BLOCKED: black to move but source has {gui_piece.color} {gui_piece.__class__.__name__} on {from_sq_name}")
                                 print(f"Requested move: {from_sq_name} -> {to_sq_name}")
@@ -187,8 +197,10 @@ class MainPvAI:
                             if target_piece:
                                 target_name = target_piece.__class__.__name__
 
+                            # Rebuild the engine move as a Python Move so Board2 can apply it.
                             move_obj = Move(gui_initial_sq, gui_final_sq, promotion=promotion)
                             captured, prev_moved, prev_last, moved_pieces = self.board.apply_move(gui_piece, move_obj)
+                            # Keep the C++ repetition/hash history aligned with the live board.
                             update_cpp_hash_history(self.board)
                             self.board.set_en_passant_true(gui_piece)
 
