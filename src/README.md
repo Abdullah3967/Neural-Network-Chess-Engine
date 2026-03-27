@@ -1,4 +1,5 @@
 # Neural Network Chess Engine
+
 ## Overview
 
 This project is a chess engine that combines classical search techniques with a neural-network-based evaluation function.
@@ -7,7 +8,7 @@ The system includes:
 
 - a Python-based chess interface and game logic
 - a C++ engine backend for fast search
-- a neural network trained on Stockfish-labelled positions
+- a neural network trained on Stockfish-labelled positions and later refined with self-play data
 - opening-book support for the early game
 - 5-piece Syzygy tablebase support for perfect play in endgames
 
@@ -37,7 +38,10 @@ The main goal of the project is to investigate whether a lightweight neural netw
 - `pgn_to_shards.py` – converts PGN games into training shards
 - `train_nn.py` – trains the neural network from shard data
 - `export_onnx.py` – exports the trained neural network to ONNX
-- `nn_ai.py` / `ai.py` – AI-related Python-side logic
+- `ai.py` – Python/C++ engine bridge and AI-related logic
+- `self_play.py` – generates self-play data for later refinement
+- `selfplay_trainnn.py` – continues neural-network training using self-play data
+
 
 ### C++ engine
 Located in `cppengine/`
@@ -51,7 +55,7 @@ Important files include:
 - `eval.onnx` – exported neural-network model used by the C++ engine
 
 ### Assets
-- `assets/images/...` – piece picture
+- `assets/images/...` – piece images
 - `assets/sounds/...` – move/capture sounds
 
 ---
@@ -66,7 +70,7 @@ The neural evaluator is a lightweight feedforward neural network trained on Stoc
 - plus side-to-move as an additional scalar
 
 ### Model role
-The network predicts a position evaluation, which is used by the engine during search.
+The network predicts a scalar position evaluation, which is used as the engine’s main learned evaluator during search.
 
 ### Training pipeline
 1. PGN games are converted into shard files
@@ -83,7 +87,7 @@ The engine uses a hybrid design:
 
 - **opening book** for the opening phase
 - **neural network** for midgame evaluation
-- **tablebases** for perfect 5 piece endgames
+- **tablebases** for perfect 5-piece endgames
 
 This allows the system to use the most appropriate tool for each phase of the game.
 
@@ -103,6 +107,20 @@ Large generated artifacts and third-party binaries are intentionally excluded wh
 
 ---
 
+## Model Artifacts
+
+The repository includes the final deployed ONNX evaluator used by the C++ engine:
+
+- `cppengine/eval.onnx` – final ONNX model loaded by the engine during search
+
+It also includes the corresponding final PyTorch checkpoint:
+
+- `eval_model_latest.pt` – final trained PyTorch model used as the source for ONNX export
+
+This reflects the separation between training and deployment in the project: models are trained in PyTorch and then exported to ONNX for inference inside the C++ engine.
+
+---
+
 ## Files Excluded from the Repository
 
 To keep the repository focused and readable, the following are not included:
@@ -118,11 +136,15 @@ These are excluded because they are generated files, external dependencies, or l
 
 ---
 
+## Demonstration Scripts
+
+- `endgame_puzzles.py` – curated tactical and endgame showcase positions solved through the engine pipeline
+- `main2.py` – normal GUI play against the engine
+
+---
+
 ## Running the Project
 
-### Python / GUI
-The project can be launched from the Python side using:
-
-```bash
+The main GUI can be launched with:
 python main2.py
-```
+This assumes that the cpp_engine extension has already been built successfully and that the required local resources, such as the ONNX model and any configured opening-book or tablebase paths, are available.
